@@ -3,6 +3,7 @@ import { Image, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { FileText, Hand } from "lucide-react-native";
+import appConfig from "../../../app.json";
 import { font, usePalette, type Palette } from "../../../src/ui/theme";
 import {
   SettingsHeader,
@@ -10,8 +11,6 @@ import {
   SettingsSection,
 } from "../../../src/ui/settings/SettingsParts";
 import thirdPartyNotices from "../../../src/ui/settings/thirdPartyNotices.json";
-
-const APP_VERSION = "0.5.0";
 
 /** 与 Swift 版「关于书灯 → 隐私政策」同一份文案。 */
 const PRIVACY: ReadonlyArray<{
@@ -93,7 +92,9 @@ export default function AboutRoute() {
             />
           </View>
           <Text style={styles.wordmark}>书灯</Text>
-          <Text style={styles.version}>版本 {APP_VERSION}</Text>
+          <Text style={styles.version}>
+            版本 {appConfig.expo.version}（构建 {appConfig.expo.ios.buildNumber}）
+          </Text>
         </View>
 
         <SettingsSection first>
