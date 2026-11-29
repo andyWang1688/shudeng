@@ -159,6 +159,29 @@ describe('unsaved conversation run boundary', () => {
     expect(h.start).not.toHaveBeenCalled();
   });
 
+  it('only enables history answer retry once availability is ready, even with an empty draft', async () => {
+    let finishIndex;
+    h.indexGate = new Promise(resolve => { finishIndex = resolve; });
+    h.load.mockResolvedValue([
+      { id: 'saved:user', role: 'user', text: '首问', reasoning: '', citations: [], details: { status: 'done' } },
+      { id: 'saved', role: 'assistant', text: '未完成的回答', reasoning: '', citations: [], details: { status: 'interrupted' } },
+    ]);
+    let chat = await open();
+    expect(chat.checkingAvailability).toBe(true);
+    expect(chat.canRetryAnswer).toBe(false);
+    chat.retry(chat.turns[1]);
+    expect(h.start).not.toHaveBeenCalled();
+
+    finishIndex();
+    await settle();
+    chat = render();
+    expect(chat.canRetryAnswer).toBe(true);
+    expect(chat.canSend).toBe(false);
+    chat.retry(chat.turns[1]);
+    await settle();
+    expect(h.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: '首问' }));
+  });
+
   it('does not clear a history read error or send without history when the index is ready', async () => {
     h.load.mockRejectedValue(new Error('读取对话失败'));
     const chat = await open({ initialQuestion: '保留这条问题' });
@@ -235,6 +258,7 @@ describe('unsaved conversation run boundary', () => {
     expect(h.start).not.toHaveBeenCalled();
     expect(h.append).not.toHaveBeenCalled();
     chat.dismissConfigurationNotice();
+    expect(chat.canRetryAnswer).toBe(true);
     chat.retry({ ...chat.turns[1], status: 'error', sourceQuestion: '首问' });
     await settle();
     chat = render();

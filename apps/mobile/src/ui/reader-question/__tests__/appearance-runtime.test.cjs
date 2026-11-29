@@ -248,6 +248,21 @@ test("history without the original book can retry saving but cannot retry answer
       await h.openHistory("saved-conversation");
       const retry = h.all().find(record => record.props.testID === "question-retry-answer-1");
       assert.equal(retry?.props.accessibilityLabel, saveError ? "重试保存" : undefined);
+      if (saveError) assert.equal(retry.props.disabled, false);
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("the history retry button follows question readiness", async () => {
+  for (const canRetryAnswer of [false, true]) {
+    const h = createRuntime({ canRetryAnswer, initialTurn: { status: "interrupted" } });
+    try {
+      await h.mount();
+      await h.openHistory("saved-conversation");
+      const retry = h.find("Pressable", record => record.props.accessibilityLabel === "重试回答");
+      assert.equal(retry.props.disabled, !canRetryAnswer);
     } finally {
       await h.close();
     }

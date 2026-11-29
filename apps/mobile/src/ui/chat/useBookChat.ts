@@ -600,6 +600,14 @@ export function useBookChat(options: UseBookChatOptions) {
   const sourceError = currentSource === null ? sourceLookupError : currentSource.book
     ? currentSource.sourceError
     : '原书已移除，仍可查看对话；重新导入后可继续提问。';
+  const canRetryAnswer = Boolean(
+    historyStatus === 'loaded' &&
+      availability?.book &&
+      availability.sourceAvailable &&
+      (!availability.config || availability.index.available) &&
+      !hasUnsavedConversationTurn(conversationId, turns) &&
+      !running,
+  );
   return {
     sourceAvailable,
     loadError: loadError ?? availabilityError ?? sourceError ?? null,
@@ -619,15 +627,8 @@ export function useBookChat(options: UseBookChatOptions) {
     configurationNotice,
     dismissConfigurationNotice,
     indexMissing: availability !== null && !availability.index.available,
-    canSend: Boolean(
-      historyStatus === 'loaded' &&
-        availability?.book &&
-        availability.sourceAvailable &&
-        (!availability.config || availability.index.available) &&
-        !hasUnsavedConversationTurn(conversationId, turns) &&
-        !running &&
-        question.trim(),
-    ),
+    canSend: canRetryAnswer && Boolean(question.trim()),
+    canRetryAnswer,
     placeholder: turns.length > 0 ? '继续问书灯…' : '问问书灯…',
     service: serviceName(availability?.config),
     selectionPending: Boolean(selectionQuote) && !selectionUsed.current,

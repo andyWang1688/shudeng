@@ -19,7 +19,7 @@ const text = value => Array.isArray(value) ? value.map(text).join('') : typeof v
 
 /** Real React reconciler, assistant-ui runtime, ReaderAssistantThread/Parts and routes.
  * Only the native/registry views, scroll geometry, persistence and model are ports. */
-function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sourceAvailable = true, initialTurn } = {}) {
+function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sourceAvailable = true, canRetryAnswer = sourceAvailable, initialTurn } = {}) {
   const records = new Map(), cache = new Map(), subscribers = new Set(), chatSubscribers = new Set();
   const pushes = [], navigated = [], loads = [], storage = [], chatInputs = [], alerts = [], sent = [];
   let sequence = 0, question, registry, appearance, transition, flushes = 0;
@@ -134,7 +134,7 @@ function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sou
               setLocalQuestion(draft);
             }, [input.presentation]);
             return { loading: false, turns: values, title: 'Book', format, sourceAvailable,
-              question, setQuestion, running: false, canSend: true, inputEnabled: true, configMissing: false,
+              question, setQuestion, running: false, canSend: true, canRetryAnswer, inputEnabled: true, configMissing: false,
               selectionPending: false, service: 'fixture', placeholder: '追问', send: async text => { sent.push(text); return true; }, cancel() {}, retry() {} };
           },
         };

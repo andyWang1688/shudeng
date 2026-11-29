@@ -389,7 +389,7 @@ export function ReaderAssistantFooter() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={turn.saveError ? "重试保存" : "重试回答"}
-          disabled={chat.running}
+          disabled={turn.saveError ? chat.running : !chat.canRetryAnswer}
           testID={`question-retry-${id}`}
           onPress={() => chat.retry(turn)}
           className="active:bg-muted min-h-11 flex-row items-center gap-2 self-start rounded-xl px-2 disabled:opacity-50"
