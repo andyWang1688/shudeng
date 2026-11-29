@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { File } from 'expo-file-system';
 import { createShudengDataLayer, type ShudengDataLayer } from '../../db/engine';
 import { createNodeSQLiteDriver, type NodeSQLiteDriver } from '@shudeng/core/db/testing';
 
@@ -7,6 +8,8 @@ const state = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
   hashes: new Map<string, string>(),
   indexed: new Set<string>(),
+  resumeIndexes: vi.fn(async () => {}),
+  cancelIndex: vi.fn(async () => {}),
   failure: '',
   rollbacks: 0,
   reads: 0,
@@ -58,8 +61,8 @@ vi.mock('../../ai/bookIndex', () => ({
   startBookPreparation: (book: { id: string }) => {
     state.indexed.add(book.id);
   },
-  resumeAvailableBookIndexes: async () => {},
-  cancelBookIndexing: async () => {},
+  resumeAvailableBookIndexes: state.resumeIndexes,
+  cancelBookIndexing: state.cancelIndex,
   deleteBookIndex: async (id: string) => { state.indexed.delete(id); },
 }));
 vi.mock('../conversations', () => ({
@@ -84,6 +87,8 @@ beforeEach(async () => {
   state.layer = await createShudengDataLayer(driver);
   await driver.exec('CREATE TABLE IF NOT EXISTS reading_progress (book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE, locator_json TEXT NOT NULL, percent REAL NOT NULL, page INTEGER, chapter TEXT, updated_at INTEGER NOT NULL)');
   state.files.clear(); state.hashes.clear(); state.indexed.clear(); state.failure = ''; state.rollbacks = 0; state.reads = 0;
+  state.resumeIndexes.mockClear();
+  state.cancelIndex.mockClear();
   state.pdf = { pageCount: 0, textPageCount: 0 };
   state.files.set(asset.uri, new Uint8Array([1, 2, 3]));
 });
@@ -126,6 +131,32 @@ describe('book import and removal lifecycle', () => {
     expect(await importBookAsset(asset)).toMatchObject({ status: 'imported', book: { id: 'legacy-id', progressPercent: 25, removed: false } });
     expect(state.files.has(publication + 'legacy-id.epub')).toBe(true);
     expect(await state.layer!.store.listAnnotations('legacy-id')).toHaveLength(1);
+  });
+
+  it.each([null, 1])('cancels a duplicate import during file verification without changing the book or index (%s)', async (removedAt) => {
+    await legacyBook();
+    const id = 'legacy-id';
+    await driver.run('UPDATE books SET removed_at = ? WHERE id = ?', [removedAt, id]);
+    const controller = new AbortController();
+    const digestFile = File.prototype.digest;
+    const verifier = vi.spyOn(File.prototype, 'digest').mockImplementation(async function (this: File, ...args) {
+      if (this.uri === publication + id + '.epub') controller.abort();
+      return digestFile.apply(this, args);
+    });
+    try {
+      await expect(importBookAsset(asset, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect((await state.layer!.store.getBook(id))?.removedAt).toBe(removedAt);
+      expect(state.cancelIndex).not.toHaveBeenCalled();
+      if (removedAt === null) {
+        expect(state.resumeIndexes).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id, removedAt: null })], true);
+      } else expect(state.resumeIndexes).not.toHaveBeenCalled();
+      expect(state.reads).toBe(0);
+    } finally {
+      verifier.mockRestore();
+    }
+    await expect(importBookAsset(asset)).resolves.toMatchObject({ status: 'imported', book: { id, removed: false } });
+    expect(state.cancelIndex).not.toHaveBeenCalled();
+    expect(state.resumeIndexes).toHaveBeenCalledWith([expect.objectContaining({ id, removedAt: null })], true);
   });
 
   it('removes searchable text, vectors, and index state while preserving reading records', async () => {

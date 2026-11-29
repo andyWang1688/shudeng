@@ -99,22 +99,35 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
     const booksDirectory = new Directory(Paths.document, 'Books');
     if (!booksDirectory.exists) booksDirectory.create({ intermediates: true });
     const target = new File(booksDirectory, id + '.' + engineFormat);
-    // A brief import lock must not leave a running preparation paused for this process.
-    await cancelBookIndexing(id);
-    const unlock = lockBookFileOperation(id);
-    if (recoveryFilesReappeared(interrupted)) {
-      unlock();
-      throw new Error('书籍恢复状态已变化，请重新导入');
+    const releaseLock = lockBookFileOperation(id);
+    let duplicate: boolean;
+    const resumeExistingIndex = () => {
+      if (existing) void resumeAvailableBookIndexes([{ ...existing, removedAt: null }], true).catch(error => console.warn('书内文字恢复失败', error));
+    };
+    const finish = (resume: boolean) => {
+      releaseLock();
+      if (resume) resumeExistingIndex();
+    };
+    try {
+      assertNotAborted(options.signal);
+      if (recoveryFilesReappeared(interrupted)) throw new Error('书籍恢复状态已变化，请重新导入');
+      duplicate = Boolean(existing && target.exists &&
+        (await target.digest('SHA-256').catch(() => '')).toLowerCase() === digest);
+      assertNotAborted(options.signal);
+    } catch (error) {
+      finish(existing?.removedAt === null);
+      throw error;
     }
-    if (existing && target.exists && (await target.digest('SHA-256').catch(() => '')).toLowerCase() === digest.toLowerCase()) {
+    if (existing && duplicate) {
+      let restored = false;
       try {
         await layer.store.restoreRemovedBook(id);
+        restored = true;
         const book = (await loadShelfBooks()).find((row) => row.id === id);
         if (!book) throw new Error('无法读取已导入的书籍');
         return { status: 'imported', book, isDuplicate: true };
       } finally {
-        unlock();
-        void resumeAvailableBookIndexes([{ ...existing, removedAt: null }], true).catch(error => console.warn('书内文字恢复失败', error));
+        finish(restored || existing.removedAt === null);
       }
     }
     const staging = new File(booksDirectory, '.importing-' + id + '.' + engineFormat);
@@ -126,6 +139,9 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
     let ready = false;
     let preparation: { readonly book: BookIdentity; readonly content: BookContent } | undefined;
     try {
+      // Only a replacement needs to stop native reads before changing publication files.
+      await cancelBookIndexing(id);
+      assertNotAborted(options.signal);
       await saveBookFileIntent(id, intent);
       stagingSaved = true;
       if (staging.exists) staging.delete();
@@ -156,7 +172,7 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
       if (!ready && stagingSaved) await recoverBookFileIntent(id, stagingIntent).catch(() => undefined);
       throw error;
     } finally {
-      unlock();
+      finish(!preparation && existing?.removedAt === null);
       if (preparation) startBookPreparation(preparation.book, preparation.content);
     }
   })().finally(() => { importing.delete(digest); });
