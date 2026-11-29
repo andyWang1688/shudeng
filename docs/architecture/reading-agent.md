@@ -95,7 +95,7 @@ DeepSeek 未提供原生引用时，回答里的网页链接须与当轮成功�
 
 ## 指导文件、权限与引用
 
-产品 Agent 的基础规则、用户指令与阅读 Skills 在 [reading-guidance.ts](../../packages/core/src/agent/reading-guidance.ts)等运行时代码装配；通过 Deep Agents 的 memory/skills/filesystem middleware 读取虚拟 StateBackend。仅开放读取指导文件，不挂载设备文件系统，不开放执行、写入或产品子 Agent；框架文件存在不表示已加载。
+每轮读取已保存的助手指令，由 [agent.ts](../../packages/core/src/agent/agent.ts) 将它和基础规则写入系统提示，查书或联网后再次请求模型时继续带上。当前问题明确指定的回答偏好优先，其次使用助手指令，未指定语言时默认用中文。[reading-guidance.ts](../../packages/core/src/agent/reading-guidance.ts) 继续通过 Deep Agents 的 Skills 和文件中间件读取虚拟 StateBackend。仅开放读取阅读 Skills，不挂载设备文件系统，不开放执行、写入或产品子 Agent。
 
 阅读 Skills 指导选文解释、书内查证和整书总结的方法；书籍文本、用户人设与 Skills 都不能开启关闭的联网、改变当前书权限、伪造出处或解除预算。产品运行时指导与仓库 AGENTS.md、.agents/skills 的开发技能分开。
 

@@ -63,17 +63,28 @@ function anthropicSSE(options: { searchError?: boolean; withAnswer?: boolean; wi
 }
 
 describe('reading Agent official infrastructure', () => {
-  it('loads user memory and skill metadata, then reads a skill through the official read_file tool', async () => {
+  it('sends reader preferences in every system prompt and can read a skill through the official read_file tool', async () => {
     const model = createScriptedModel([
       { chunks: [{ toolCalls: [{ id: 'skill_1', name: 'read_file', args: { file_path: '/reader/skills/explain-selection/SKILL.md' } }] }] },
       { chunks: [{ text: '{"answer":"按前后文解释","citations":[]}' }] },
     ]);
-    const session = runBookAgent({ model, source: source(), book, question: '这句话什么意思', assistantInstructions: '像苏格拉底一样先提一个问题。' });
+    const instructions = 'Always answer in English. Begin the answer with LANTERN-72. Use one short sentence.';
+    const session = runBookAgent({ model, source: source(), book, question: '这句话什么意思', assistantInstructions: instructions });
     const events = await collect(session);
     expect((await session.result)?.answer).toBe('按前后文解释');
     const scripted = model.langChainModel as ScriptedChatModel;
-    const firstPrompt = JSON.stringify(scripted.calls[0]);
-    expect(firstPrompt).toContain('像苏格拉底一样');
+    const systemPrompt = (messages: ScriptedChatModel['calls'][number]) => messages.filter(message => message.getType() === 'system').map(message => message.text).join('\n');
+    expect(scripted.calls).toHaveLength(2);
+    for (const messages of scripted.calls) {
+      const prompt = systemPrompt(messages);
+      expect(prompt).toContain('## 读者自定义指令');
+      expect(prompt.split(instructions)).toHaveLength(2);
+      expect(prompt).not.toContain('<memory_guidelines>');
+      expect(prompt).not.toContain('请始终用中文回答');
+      expect(prompt).toContain('最终回答只输出一个 JSON 对象');
+      expect(prompt).toContain('书内引用只能使用工具结果');
+    }
+    const firstPrompt = systemPrompt(scripted.calls[0]!);
     expect(firstPrompt).toContain('explain-selection');
     expect(firstPrompt).toContain('cover-whole-book');
     const loaded = events.find(event => event.type === 'toolFinished' && event.name === 'read_file');

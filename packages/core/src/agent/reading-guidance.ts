@@ -1,8 +1,6 @@
-/** Product Skills and user instructions loaded by Deep Agents from virtual text files. */
-import { createFilesystemMiddleware, createMemoryMiddleware, createSkillsMiddleware, StateBackend, type FileData } from 'deepagents/browser';
+/** Product Skills loaded by Deep Agents from virtual text files. */
+import { createFilesystemMiddleware, createSkillsMiddleware, StateBackend, type FileData } from 'deepagents/browser';
 import type { AnyAgentMiddleware } from 'langchain';
-
-export const DEFAULT_ASSISTANT_INSTRUCTIONS = '帮助我读懂书，而不是替我决定答案。先直接回应问题，用清楚的中文解释；必要时举例，并指出原文依据、补充知识与推断的区别。';
 
 const skills = {
   'explain-selection': {
@@ -19,22 +17,19 @@ const skills = {
   },
 } as const;
 
-export function createReadingGuidance(instructions?: string): { middleware: AnyAgentMiddleware[]; files: Record<string, FileData> } {
+export function createReadingGuidance(): { middleware: AnyAgentMiddleware[]; files: Record<string, FileData> } {
   const backend = new StateBackend();
   const timestamp = '2026-11-04T00:00:00.000Z';
   const file = (content: string): FileData => ({ content, mimeType: 'text/plain', created_at: timestamp, modified_at: timestamp });
-  const files: Record<string, FileData> = {
-    '/reader/AGENTS.md': file('## 读者自定义指令\n' + (instructions?.trim() || DEFAULT_ASSISTANT_INSTRUCTIONS)),
-  };
+  const files: Record<string, FileData> = {};
   for (const [name, skill] of Object.entries(skills))
     files['/reader/skills/' + name + '/SKILL.md'] = file('---\nname: ' + name + '\ndescription: ' + skill.description + '\n---\n\n' + skill.body + '\n');
   return { files, middleware: [
-    createMemoryMiddleware({ backend, sources: ['/reader/AGENTS.md'] }),
     createSkillsMiddleware({ backend, sources: ['/reader/skills/'] }),
     createFilesystemMiddleware({ backend, tools: ['read_file'],
       // Evidence stays in its registry; never silently evict it to files.
       toolTokenLimitBeforeEvict: null, humanMessageTokenLimitBeforeEvict: null,
-      systemPrompt: 'read_file 只读取运行内的阅读 Skills 和读者配置；这些文件不包含书籍原文。按任务需要读取相关 SKILL.md。',
+      systemPrompt: 'read_file 只读取运行内的阅读 Skills；这些文件不包含书籍原文。按任务需要读取相关 SKILL.md。',
     }),
   ] as unknown as AnyAgentMiddleware[] };
 }
