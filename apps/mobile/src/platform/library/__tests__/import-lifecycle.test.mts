@@ -345,22 +345,70 @@ describe('native catalog append parity without data loss', () => {
     expect((await state.layer!.store.getBook('legacy-id'))!.importedAt).toBe(before.importedAt);
   });
 
-  it('missing ready publication leaves the removed book and records unchanged until its file is available', async () => {
+  it.each(['ready', 'staging'] as const)('a missing publication or interrupted replacement (%s) permits unrelated imports and reimport', async (phase) => {
     vi.spyOn(Date, 'now').mockReturnValue(frozenImportTime);
     await legacyBook(); await importBookAsset(pickedBook('b'));
     await removeShelfBook('legacy-id');
     const before = (await state.layer!.store.getBook('legacy-id'))!;
     const targetUri = publication + 'legacy-id.epub';
     const stagingUri = publication + '.importing-legacy-id.epub';
-    await saveBookFileIntent('legacy-id', { kind: 'import', phase: 'ready', existing: true, targetUri, stagingUri, book: { id: 'legacy-id', title: before.title, author: before.author, format: 'epub', sourceHash: digest } });
-    await expect(recoverBookFileOperations()).rejects.toThrow('导入的书籍文件缺失，请重新导入');
+    if (phase === 'staging') {
+      state.files.set(stagingUri, new Uint8Array([9]));
+      state.hashes.set(stagingUri, 'f'.repeat(64));
+    }
+    await saveBookFileIntent('legacy-id', { kind: 'import', phase, existing: true, targetUri, stagingUri, book: { id: 'legacy-id', title: before.title, author: before.author, format: 'epub', sourceHash: digest } });
+    expect(await shelfIds()).toEqual(['b'.repeat(64)]);
+    expect(state.files.has(stagingUri)).toBe(false);
+    await importBookAsset(pickedBook('c'));
     expect((await state.layer!.store.getBook('legacy-id'))!.importedAt).toBe(before.importedAt);
     expect((await state.layer!.store.getBook('legacy-id'))!.removedAt).toBe(before.removedAt);
     expect(await state.layer!.store.listAnnotations('legacy-id')).toHaveLength(1);
     expect(await driver.all('SELECT * FROM book_file_operations')).toHaveLength(1);
-    state.files.set(stagingUri, new Uint8Array([1, 2, 3]));
-    await recoverBookFileOperations();
-    expect(await shelfIds()).toEqual(['b'.repeat(64), 'legacy-id']);
+    state.failure = 'parse';
+    await expect(importBookAsset(asset)).rejects.toThrow('invalid publication');
+    expect(await driver.all('SELECT * FROM book_file_operations')).toHaveLength(1);
+    expect(state.files.has(stagingUri)).toBe(false);
+    expect(state.files.has(asset.uri)).toBe(true);
+    state.failure = '';
+    const restored = await importBookAsset(asset);
+    expect(restored).toMatchObject({ status: 'imported', book: { id: 'legacy-id', progressPercent: 25 } });
+    expect(await shelfIds()).toEqual(['b'.repeat(64), 'c'.repeat(64), 'legacy-id']);
+    expect(state.files.has(targetUri)).toBe(true);
+    expect(await state.layer!.store.listAnnotations('legacy-id')).toHaveLength(1);
+    expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
     expect(await driver.all('SELECT * FROM reading_progress WHERE book_id = ?', ['legacy-id'])).toHaveLength(1);
+  });
+
+  it('allows explicit removal and deletion without the missing original file', async () => {
+    await legacyBook();
+    const id = 'legacy-id';
+    const targetUri = publication + id + '.epub';
+    const stagingUri = publication + '.importing-' + id + '.epub';
+    state.files.delete(targetUri);
+    const intent = { kind: 'import', phase: 'ready', existing: true, targetUri, stagingUri,
+      book: { id, title: '旧书名', format: 'epub', sourceHash: digest } } as const;
+    await saveBookFileIntent(id, intent);
+    await removeShelfBook(id);
+    expect((await state.layer!.store.getBook(id))?.removedAt).not.toBeNull();
+    expect(await state.layer!.store.listAnnotations(id)).toHaveLength(1);
+    expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
+    await saveBookFileIntent(id, intent);
+    await deleteShelfBook(id);
+    expect(await state.layer!.store.getBook(id)).toBeNull();
+    expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
+  });
+
+  it('reports a conflicting ready publication and preserves both files', async () => {
+    await legacyBook();
+    const targetUri = publication + 'legacy-id.epub';
+    const stagingUri = publication + '.importing-legacy-id.epub';
+    state.files.set(stagingUri, new Uint8Array([9]));
+    state.hashes.set(stagingUri, 'f'.repeat(64));
+    await saveBookFileIntent('legacy-id', { kind: 'import', phase: 'ready', existing: true, targetUri, stagingUri,
+      book: { id: 'legacy-id', title: '旧书名', format: 'epub', sourceHash: digest } });
+    await expect(importBookAsset(asset)).rejects.toThrow('书籍文件校验不一致');
+    expect(state.files.get(targetUri)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(state.files.get(stagingUri)).toEqual(new Uint8Array([9]));
+    expect(await driver.all('SELECT * FROM book_file_operations')).toHaveLength(1);
   });
 });

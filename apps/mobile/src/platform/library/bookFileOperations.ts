@@ -78,7 +78,13 @@ export async function recordBookIndexState(driver: SQLiteDriver, book: Pick<Save
 }
 
 const busy = new Set<string>();
-let recovery: Promise<void> | null = null;
+type MissingImport = BookFileIntent & { readonly book: SaveBookInput };
+class MissingImportFileError extends Error {
+  constructor() {
+    super('导入的书籍文件缺失，请重新导入');
+  }
+}
+let recovery: Promise<ReadonlyMap<string, MissingImport>> | null = null;
 
 export function isBookFileOperationActive(id: string): boolean { return busy.has(id); }
 
@@ -118,7 +124,7 @@ export async function recoverBookFileIntent(id: string, intent: BookFileIntent):
     if (intent.phase === 'ready' && intent.book) {
       // Prefer the verified staged copy when replacing an interrupted/corrupt final copy.
       const available = staging.exists ? staging : target.exists ? target : null;
-      if (!available) throw new Error('导入的书籍文件缺失，请重新导入');
+      if (!available) throw new MissingImportFileError();
       const hash = await available.digest('SHA-256');
       if (hash.toLowerCase() !== intent.book.sourceHash.toLowerCase()) throw new Error('书籍文件校验不一致，已保留文件，请重新导入');
       if (available.uri !== target.uri) {
@@ -130,6 +136,12 @@ export async function recoverBookFileIntent(id: string, intent: BookFileIntent):
       // A second verified copy may remain after an interrupted promotion; only it is disposable.
       if (intent.stagingUri !== intent.targetUri && new File(intent.stagingUri).exists) new File(intent.stagingUri).delete();
     } else {
+      if (intent.phase === 'staging' && intent.book) {
+        // Restarting a replacement rolls back its partial copy to the previous ready intent.
+        if (staging.exists) staging.delete();
+        await saveBookFileIntent(id, { ...intent, phase: 'ready' });
+        return;
+      }
       if (!intent.existing) await removeIndex(id);
       if (staging.exists) staging.delete();
     }
@@ -164,10 +176,11 @@ export async function recoverBookFileIntent(id: string, intent: BookFileIntent):
 }
 
 /** Active operations are excluded; only work left by a previous process or failed cleanup is recovered. */
-export async function recoverBookFileOperations(): Promise<void> {
+export async function recoverBookFileOperations(): Promise<ReadonlyMap<string, MissingImport>> {
   if (recovery) return recovery;
   const operation = (async () => {
     const { driver } = await getDataLayer();
+    const missing = new Map<string, MissingImport>();
     const rows = await driver.all<{ id: string; kind: string; payload_json: string }>('SELECT id, kind, payload_json FROM book_file_operations ORDER BY created_at');
     for (const row of rows) {
       if (busy.has(row.id)) continue;
@@ -178,12 +191,24 @@ export async function recoverBookFileOperations(): Promise<void> {
       const name = intent.targetUri.slice(intent.targetUri.lastIndexOf('/') + 1);
       const extension = name.slice(name.lastIndexOf('.') + 1);
       const prefix = intent.kind === 'import' ? '.importing-' : intent.kind === 'remove' ? '.removing-' : '.deleting-';
-      if (!['epub', 'pdf'].includes(extension) || name !== row.id + '.' + extension || !intent.stagingUri.endsWith('/Books/' + prefix + name) || (intent.book && intent.book.id !== row.id)) throw new Error('书籍文件恢复路径无效');
+      if (!['epub', 'pdf'].includes(extension) || name !== row.id + '.' + extension || !intent.stagingUri.endsWith('/Books/' + prefix + name) || (intent.book && (intent.book.id !== row.id || intent.book.format !== extension))) throw new Error('书籍文件恢复路径无效');
       // iOS may relocate an app container on update. Persisted names, rather than old UUID paths, own the files.
       const targetUri = new File(Paths.document, 'Books', name).uri;
       const stagingUri = new File(Paths.document, 'Books', prefix + name).uri;
-      await recoverBookFileIntent(row.id, { ...intent, targetUri, stagingUri });
+      const unlock = lockBookFileOperation(row.id);
+      const relocated = { ...intent, targetUri, stagingUri };
+      try {
+        await recoverBookFileIntent(row.id, relocated);
+        if (intent.kind === 'import' && intent.phase === 'staging' && intent.book)
+          await recoverBookFileIntent(row.id, { ...relocated, phase: 'ready' });
+      } catch (error) {
+        if (!(error instanceof MissingImportFileError) || !intent.book) throw error;
+        missing.set(row.id, { ...relocated, phase: 'ready', book: intent.book });
+      } finally {
+        unlock();
+      }
     }
+    return missing;
   })().finally(() => { if (recovery === operation) recovery = null; });
   recovery = operation;
   return operation;
