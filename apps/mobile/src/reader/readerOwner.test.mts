@@ -483,6 +483,62 @@ test("bookmark visibility only rerenders when the visible badge changes", async 
   } finally { await h.unmount(); }
 });
 
+for (const changeSelection of ["during save", "during refresh", "never"] as const) {
+  test(
+    "EPUB highlight preserves the current selection and opens its palette only when still current: " + changeSelection,
+    async () => {
+      const saving = gate();
+      const refreshing = gate();
+      const refreshStarted = gate();
+      const writes: string[] = [];
+      const savedHighlight = { id: "highlight-a", kind: "highlight", quote: "Alpha" };
+      const h = await mount({
+        saveReaderAnnotation: async (_bookId: string, input: any) => {
+          writes.push(input.quote);
+          await saving.promise;
+          return { annotationId: savedHighlight.id };
+        },
+        loadBookAnnotations: async () => {
+          refreshStarted.release();
+          await refreshing.promise;
+          return [savedHighlight];
+        },
+      }, []);
+      let nativeClears = 0;
+      h.state.readerRef.current = { clearSelection: () => {
+        nativeClears++;
+        h.state.onReaderEvent({ type: "selectionCleared" });
+      } };
+      const select = (cfi: string, quote: string) => h.act(() =>
+        h.state.onReaderEvent({ type: "selection", locator: { type: "epub", cfi }, quote }));
+      const selectNext = () => select("epubcfi(/6/2!/4/4)", "Beta");
+      try {
+        await select("epubcfi(/6/2!/4/2)", "Alpha");
+        await h.act(() => h.state.highlightSelection());
+        if (changeSelection === "during save") await selectNext();
+        await h.act(() => saving.release());
+        await refreshStarted.promise;
+        if (changeSelection === "during refresh") await selectNext();
+        await h.act(() => refreshing.release());
+        assert.deepEqual(writes, ["Alpha"]);
+        assert.equal(h.state.annotations.length, 1);
+        assert.equal(nativeClears, changeSelection === "during save" ? 0 : 1);
+        if (changeSelection === "never") {
+          assert.equal(h.state.selection, null);
+          assert.equal(h.state.selectedAnnotation, savedHighlight);
+        } else {
+          assert.equal(h.state.selection.quote, "Beta");
+          assert.equal(h.state.selectedAnnotation, null);
+        }
+      } finally {
+        saving.release();
+        refreshing.release();
+        await h.unmount();
+      }
+    },
+  );
+}
+
 test("a highlight is saved under its selected chapter rather than a later viewport chapter", async () => {
   const writes: any[] = [];
   const h = await mount({ saveReaderAnnotation: async (_bookId: string, input: any) => { writes.push(input); return { annotationId: "saved" }; } }, []);

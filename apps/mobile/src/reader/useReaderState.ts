@@ -33,7 +33,14 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   const currentChapter = useRef<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selection, setSelection] = useState<ReaderSelection | null>(null);
+  const [selection, setSelectionState] = useState<ReaderSelection | null>(null);
+  const currentSelection = useRef<ReaderSelection | null>(null);
+  const selectionRevision = useRef(0);
+  const setSelection = useCallback((next: ReaderSelection | null) => {
+    if (currentSelection.current !== next) selectionRevision.current++;
+    currentSelection.current = next;
+    setSelectionState(next);
+  }, []);
   const selectionActionsEnabled = useRef(true);
   const [noteSelection, setNoteSelection] = useState<ReaderSelection | null>(null);
   const [selectedAnnotation, setSelectedAnnotation] = useState<ShelfAnnotation | null>(null);
@@ -103,7 +110,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     retryOpened.current = true;
     fallbackPosition.current = undefined;
     return () => { owner.active = false; };
-  }, [bookId]);
+  }, [bookId, setSelection]);
 
   useEffect(() => { void SecureStore.getItemAsync('shudeng.reader-highlight-color').then(color => {
     color ??= getLegacyHighlightColor();
@@ -275,16 +282,22 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   const saveHighlight = useCallback(async (locator: StoredReaderLocator, quote: string, color = preferredColor.current) => {
     const owner = readerOwner.current;
     if (!selectionActionsEnabled.current || !ownsReaderUI(owner) || owner.bookId !== bookId) return;
+    const revision = selectionRevision.current;
     try {
       const saved = await saveReaderAnnotation(bookId, { kind: 'highlight', color, quote, format: 'EPUB', locator, chapter: annotationChapter(locator, currentChapter.current) });
       if (!ownsReaderUI(owner)) return;
-      readerRef.current?.clearSelection();
-      setSelection(null);
+      // The write is already durable; only selection and palette updates belong to its original interaction.
+      const canOpenPalette = selectionActionsEnabled.current && selectionRevision.current === revision;
+      if (canOpenPalette) setSelection(null);
+      const paletteRevision = selectionRevision.current;
+      if (canOpenPalette) readerRef.current?.clearSelection();
       showNotice('已保存高亮', owner);
       const next = await refreshSavedAnnotations(owner, '高亮已保存');
-      if (ownsReaderUI(owner)) setSelectedAnnotation(next?.find(annotation => annotation.id === saved.annotationId) ?? null);
+      if (canOpenPalette && selectionActionsEnabled.current && selectionRevision.current === paletteRevision && ownsReaderUI(owner)) {
+        setSelectedAnnotation(next?.find(annotation => annotation.id === saved.annotationId) ?? null);
+      }
     } catch (cause) { if (ownsReaderUI(owner)) setError('高亮保存失败：' + message(cause)); }
-  }, [bookId, ownsReaderUI, refreshSavedAnnotations, showNotice]);
+  }, [bookId, ownsReaderUI, refreshSavedAnnotations, setSelection, showNotice]);
 
   const onReaderEvent = useCallback((event: ReaderEvent) => {
     if (!ownsReaderUI(readerOwner.current) || readerOwner.current.bookId !== bookId) return;
@@ -369,6 +382,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
         break;
       }
       case 'annotationSelected':
+        selectionRevision.current++;
         setSelectedAnnotation(annotations.find(annotation => annotation.id === event.annotation.id) ?? null);
         break;
       case 'contents': setContents(event.items); setContentsLoaded(true); break;
@@ -389,7 +403,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
         else setError('阅读器错误：' + event.message);
         break;
     }
-  }, [annotations, bookId, captureBookmarkContext, currentRetry, ownsReaderUI, persistProgress, saveHighlight, updateBookmarkVisibility]);
+  }, [annotations, bookId, captureBookmarkContext, currentRetry, ownsReaderUI, persistProgress, saveHighlight, setSelection, updateBookmarkVisibility]);
 
   const requestNavigation = useCallback((command: ReaderNavigationCommand): Promise<ReaderNavigationReceipt> => {
     if (!readyRef.current || !readerRef.current) return Promise.resolve({ operationId: command.operationId, status: 'failed', message: '阅读器尚未准备好' });
@@ -465,6 +479,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     if (!selectionActionsEnabled.current || !selection) return false;
     const existing = annotations.find(annotation => annotation.kind !== 'bookmark' && sameEpubSelection(annotation.locator, selection.locator));
     if (existing?.kind === 'highlight') { showNotice('请先取消高亮，再添加笔记'); return false; }
+    selectionRevision.current++;
     setNoteSelection(selection);
     setEditingAnnotation(existing?.kind === 'note' ? existing : null);
     setNoteBody(existing?.body ?? '');
@@ -494,7 +509,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
       return ownsReaderUI(owner);
     } catch (cause) { if (ownsReaderUI(owner)) Alert.alert('保存失败', message(cause)); return false; }
     finally { if (noteSaveOperation.current === operation) { noteSaveOperation.current = null; savingNoteRef.current = false; if (ownsReaderUI(owner)) setSavingNote(false); } }
-  }, [bookId, editingAnnotation, noteBody, noteSelection, ownsReaderUI, refreshSavedAnnotations, selection, showNotice]);
+  }, [bookId, editingAnnotation, noteBody, noteSelection, ownsReaderUI, refreshSavedAnnotations, selection, setSelection, showNotice]);
 
   const removeAnnotation = useCallback(async (annotation: ShelfAnnotation) => {
     const owner = readerOwner.current;
@@ -537,12 +552,14 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     readerRef.current?.search(query, requestId);
   }, []);
 
-  const cancelSelection = useCallback(() => { readerRef.current?.clearSelection(); setSelection(null); }, []);
+  const cancelSelection = useCallback(() => { readerRef.current?.clearSelection(); setSelection(null); }, [setSelection]);
   const setSelectionActionsEnabled = useCallback((enabled: boolean) => {
     selectionActionsEnabled.current = enabled;
-    if (!enabled) { readerRef.current?.clearSelection(); setSelection(null); setNoteSelection(null); }
-  }, []);
-  const highlightSelection = useCallback((color = preferredColor.current) => { if (selectionActionsEnabled.current && selection) void saveHighlight(selection.locator, selection.quote, color); }, [saveHighlight, selection]);
+    if (!enabled) { selectionRevision.current++; readerRef.current?.clearSelection(); setSelection(null); setNoteSelection(null); }
+  }, [setSelection]);
+  const highlightSelection = useCallback((color = preferredColor.current) => {
+    if (selection && currentSelection.current === selection) void saveHighlight(selection.locator, selection.quote, color);
+  }, [saveHighlight, selection]);
   const retryReader = useCallback(() => {
     const locator = latestProgress.current?.locator;
     const location = locator?.type === 'epub' && /^epubcfi\(.+\)$/.test(locator.cfi) && locator.cfi !== failedRetryLocation.current
