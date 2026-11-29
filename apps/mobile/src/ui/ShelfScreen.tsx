@@ -176,7 +176,7 @@ export function ShelfScreen() {
             book.title.toLowerCase().includes(needle) ||
             (book.author ?? "").toLowerCase().includes(needle),
         );
-  // "最近阅读" preserves the library's catalog order.
+  // "导入顺序" preserves the library's catalog order.
   const filtered =
     order === "title"
       ? [...matches].sort(
@@ -435,7 +435,7 @@ export function ShelfScreen() {
           actions={[
             {
               id: "recent",
-              title: "最近阅读",
+              title: "导入顺序",
               state: order === "recent" ? "on" : "off",
             },
             {
@@ -458,7 +458,7 @@ export function ShelfScreen() {
             style={styles.sortControl}
           >
             <Text style={styles.sortText}>
-              {order === "recent" ? "最近阅读" : "书名排序"}
+              {order === "recent" ? "导入顺序" : "书名排序"}
             </Text>
             <SymbolView
               name="arrow.up.arrow.down"
