@@ -1,9 +1,10 @@
 import test from "node:test";
 import { parseContextWindowTokens } from "../../../../../../packages/core/src/agent/context-window.ts";
 import assert from "node:assert/strict";
-import { aiConsentScope, validateServiceDraft } from "../../../platform/settings/aiCatalog.ts";
+import * as catalogRules from "../../../platform/settings/aiCatalog.ts";
 import { hooks, jsx, loader, nativePorts, nodes, parts, flush } from "./platformHarness.mts";
 
+const { aiConsentScope } = catalogRules;
 const row = (tree: any, title: string) => nodes(tree, n => n.type === "SettingsRow" && n.props.title === title)[0];
 const action = (tree: any, title: string) => nodes(tree, n => n.type === "SettingsAction" && n.props.title === title)[0];
 const input = (tree: any, label: string) => nodes(tree, n => n.props?.accessibilityLabel === label)[0];
@@ -20,9 +21,10 @@ const basePorts = (h: ReturnType<typeof hooks>, alerts: any[], menus: any[]) => 
   "../theme": { usePalette: () => ({}), font: { serif: "test-serif" } },
   "./SettingsParts": { ...parts, showSettingsChoices: (_title: string, choices: any[]) => menus.push(choices) },
 });
-function aiHarness(options: { key?: string; isNew?: boolean } = {}) {
+function aiHarness(options: { key?: string; isNew?: boolean; consent?: () => Promise<boolean> } = {}) {
   const h = hooks(), alerts: any[] = [], menus: any[] = [], saves: any[] = [], checks: any[] = [], selected: any[] = [], removed: any[] = [], pushed: any[] = [];
   const check = deferred<{ message: string }>(), save = deferred<void>(), select = deferred<void>(), remove = deferred<void>();
+  const keyReads: any[] = [], consents: any[] = [];
   let changed = 0, closed = 0, removalBlocked = false; const prevented: any[] = [];
   const service: any = { id: "ai-1", name: "Original service", provider: "openai", model: "test", baseUrl: "https://api.openai.com", secretId: "saved-key" };
   service.consentScope = aiConsentScope(service);
@@ -33,15 +35,15 @@ function aiHarness(options: { key?: string; isNew?: boolean } = {}) {
     ...basePorts(h, alerts, menus), "expo-router": { useRouter: () => ({ push: (value: any) => pushed.push(value) }), usePreventRemove: (value: boolean, callback: any) => { removalBlocked = value; prevented.push({value, callback}); return () => { removalBlocked = false; }; } }, "./SettingsEditorLayout": { SettingsEditorLayout: "SettingsEditorLayout" },
     "@shudeng/core/agent": { parseContextWindowTokens, resolveWebSearchPolicy: () => ({ state: { status: "enabled" } }) },
     "./AIServiceDraft": { AI_PRESETS: { deepseek: { name: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-flash" }, openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1" }, anthropic: { name: "Anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5" } }, useAIServiceDraft: () => draft },
-    "../../platform/settings/aiCatalog": { aiConsentScope, validateServiceDraft },
+    "../../platform/settings/aiCatalog": catalogRules,
     "../../platform/aiConfig": {
       saveAIService: (...args: any[]) => { saves.push(args); return save.promise; },
       selectAIService: (...args: any[]) => { selected.push(args); return select.promise; },
       removeAIService: (...args: any[]) => { removed.push(args); return remove.promise; },
-      loadAIServiceForTest: async () => ({ ...service, apiKey: "saved-key" }),
+      loadAIServiceForTest: async (...args: any[]) => { keyReads.push(args); return { ...service, apiKey: "saved-key" }; },
     },
     "../../platform/aiTest": { testAIConnection: (...args: any[]) => { checks.push(args); return check.promise; } },
-    "./useAISendingConsent": { useAISendingConsent: () => ({ sendingConsent: null, confirmAISending: async () => true }) },
+    "./useAISendingConsent": { useAISendingConsent: () => ({ sendingConsent: null, confirmAISending: async (...args: any[]) => { consents.push(args); return options.consent ? options.consent() : true; } }) },
   })("apps/mobile/src/ui/settings/AIServiceEditor.tsx").AIServiceEditor;
   return { render: () => h.render(() => {
     const tree = Editor({ service: options.isNew ? null : service, selected: false, onChanged: () => changed++, onClose: () => { if (!removalBlocked) closed++; } });
@@ -49,7 +51,7 @@ function aiHarness(options: { key?: string; isNew?: boolean } = {}) {
       form.props = { ...form.props, rendered: form.type(form.props) };
     return tree;
   }),
-    alerts, menus, saves, checks, selected, removed, pushed, draft, prevented, check, save, select, remove,
+    alerts, menus, saves, checks, keyReads, consents, selected, removed, pushed, draft, prevented, check, save, select, remove,
     changed: () => changed, closed: () => closed, unmount: h.unmount };
 }
 function oldAIControls(h: ReturnType<typeof aiHarness>, tree: any) {
@@ -76,6 +78,60 @@ test("AI save and connection checks use the current native field before its dela
     h.unmount();
   }
 });
+test("AI editor blocks both connection checks and saving without a key for a changed endpoint", async () => {
+  const h = aiHarness({ key: "" });
+  h.render();
+  h.draft.baseUrl = "https://different.test/v1";
+  const tree = h.render();
+  row(tree, "检查连接").props.onPress();
+  await flush();
+  action(h.render(), "保存").props.onPress();
+  await flush();
+  assert.equal(h.alerts.length, 2);
+  assert.match(h.alerts[0][1], /服务地址已更改/);
+  assert.match(h.alerts[1][1], /服务地址已更改/);
+  assert.equal(h.consents.length + h.keyReads.length + h.checks.length + h.saves.length, 0);
+  h.unmount();
+});
+
+test("AI checks require consent before sending an explicitly entered key to a changed endpoint", async () => {
+  for (const accepted of [false, true]) {
+    const consent = deferred<boolean>();
+    const h = aiHarness({ key: "explicit-test-key", consent: () => consent.promise });
+    h.render();
+    h.draft.baseUrl = "https://different.test/v1";
+    row(h.render(), "检查连接").props.onPress();
+    await flush();
+    assert.equal(h.consents[0][0].baseUrl, "https://different.test/v1");
+    assert.equal(h.consents[0][1], "同意并检查连接");
+    assert.equal(h.checks.length, 0);
+    consent.resolve(accepted);
+    await flush();
+    assert.equal(h.checks.length, accepted ? 1 : 0);
+    assert.equal(h.keyReads.length, 0);
+    if (accepted) {
+      assert.equal(h.checks[0][0].apiKey, "explicit-test-key");
+      h.check.resolve({ message: "连接成功" });
+      await flush();
+    }
+    h.unmount();
+  }
+});
+
+test("AI checks reuse a saved key for an equivalent endpoint", async () => {
+  const h = aiHarness({ key: "" });
+  h.render();
+  h.draft.baseUrl = "https://api.openai.com/v1/chat/completions/";
+  row(h.render(), "检查连接").props.onPress();
+  await flush();
+  assert.equal(h.consents.length, 0);
+  assert.equal(h.keyReads.length, 1);
+  assert.equal(h.checks[0][0].apiKey, "saved-key");
+  h.check.resolve({ message: "连接成功" });
+  await flush();
+  h.unmount();
+});
+
 test("AI connection checks freeze the draft and stale menus before a state rerender", async () => {
   const h = aiHarness(), tree = h.render(), mutate = oldAIControls(h, tree);
   row(tree, "检查连接").props.onPress();

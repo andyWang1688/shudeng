@@ -4,6 +4,8 @@ import { createLocalId } from "@shudeng/core";
 import { loadLegacyAssistantWebSearchEnabled } from "./assistantPreferences";
 import {
   aiConsentScope,
+  aiServiceEndpoint,
+  changedAIEndpointKeyMessage,
   EMPTY_CATALOG,
   parseAICatalog,
   validateServiceDraft,
@@ -118,11 +120,16 @@ export async function loadAIConfig(): Promise<AIConfig | null> {
       : {}),
   };
 }
-export async function loadAIServiceForTest(id: string): Promise<AIConfig> {
+export async function loadAIServiceForTest(
+  id: string,
+  draft: Pick<AIServiceDraft, "provider" | "baseUrl">,
+): Promise<AIConfig> {
   const row = (await loadAIServiceCatalog()).services.find(
     (item) => item.id === id,
   );
   if (!row) throw new Error("找不到这个服务。");
+  if (row.provider !== draft.provider || aiServiceEndpoint(row) !== aiServiceEndpoint(draft))
+    throw new Error(changedAIEndpointKeyMessage);
   return {
     ...row,
     webSearchEnabled: row.webSearchEnabled ?? false,
@@ -146,6 +153,8 @@ export function saveAIService(
     const id = old?.id ?? createLocalId("service");
     const key = newKey.trim();
     if (!key && !old) throw new Error("请填写 API Key。");
+    if (!key && old && aiServiceEndpoint(old) !== aiServiceEndpoint(validated))
+      throw new Error(changedAIEndpointKeyMessage);
     const secretId = key ? createLocalId("shudeng.ai-key") : old!.secretId;
     const scope = aiConsentScope(validated);
     if (!confirmingSendConsent && old?.consentScope !== scope)

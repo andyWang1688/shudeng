@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { aiConsentScope, validateServiceDraft } from "../../platform/settings/aiCatalog.ts";
+import * as catalogRules from "../../platform/settings/aiCatalog.ts";
 import { parseContextWindowTokens } from "../../../../../packages/core/src/agent/context-window.ts";
 
 const require = createRequire(import.meta.url);
@@ -58,7 +58,7 @@ function harness(kind: "hook" | "editor" | "list", saved: any = null) {
     "./SettingsEditorLayout": { SettingsEditorLayout: "SettingsEditorLayout" },
     "./AIServiceForm": { AIServiceForm: "AIServiceForm" },
     "@shudeng/core/agent": { parseContextWindowTokens, resolveWebSearchPolicy: () => ({ state: { status: "unsupported" } }) },
-    "../../platform/settings/aiCatalog": { aiConsentScope, validateServiceDraft },
+    "../../platform/settings/aiCatalog": catalogRules,
     "../../platform/aiConfig": {
       saveAIService: async (...args: any[]) => calls.save.push(args),
       selectAIService: async (...args: any[]) => calls.select.push(args),

@@ -92,6 +92,19 @@ export function validateServiceDraft(draft: AIServiceDraft): AIServiceDraft {
       : {}),
   };
 }
+export function aiServiceEndpoint(
+  value: Pick<AIServiceDraft, "provider" | "baseUrl">,
+): string {
+  const resource = value.provider === "anthropic" ? "/messages" : "/chat/completions";
+  const url = new URL(normalizeAIAddress(value.baseUrl));
+  let path = url.pathname.replace(/\/+$/, "") || "/v1";
+  if (!path.endsWith(resource)) path += resource;
+  url.pathname = path;
+  return url.toString();
+}
+
+export const changedAIEndpointKeyMessage = "服务地址已更改，请为新地址填写 API Key。";
+
 /** Version 2 binds the same fields as native AIConfigurationStore.SendScope.
  * The old [provider, address, model] string is deliberately never upgraded on read:
  * it cannot prove agreement to this service name/protocol/normalized endpoint.
@@ -101,12 +114,6 @@ export function aiConsentScope(
   value: Pick<AIServiceDraft, "provider" | "name" | "baseUrl" | "model">,
 ): string {
   const format = value.provider === "anthropic" ? "Anthropic" : "OpenAI";
-  const resource = format === "Anthropic" ? "/messages" : "/chat/completions";
-  const url = new URL(normalizeAIAddress(value.baseUrl));
-  let path = url.pathname.replace(/\/+$/, "");
-  if (!path) path = "/v1";
-  if (!path.endsWith(resource)) path += resource;
-  url.pathname = path;
   return JSON.stringify({
     version: 2,
     provider: value.provider === "deepseek" ? "deepSeek" : "custom",
@@ -116,7 +123,7 @@ export function aiConsentScope(
       "",
     ),
     format,
-    endpoint: url.toString(),
+    endpoint: aiServiceEndpoint(value),
   });
 }
 export function parseAICatalog(raw: string): AICatalog {

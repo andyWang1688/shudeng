@@ -148,3 +148,26 @@ test("the compatibility save never grants consent implicitly and preserves unrel
   await assert.rejects(h.api.saveAIConfig({ ...config, name: "different-name" }), /确认.*发送说明/);
   assert.deepEqual(h.entries, confirmed);
 });
+
+test("stored credentials are scoped to their canonical endpoint during checks and saves", async () => {
+  const h = harness([{ ...a, consentScope: rules.aiConsentScope(a) }]);
+  const before = new Map(h.entries);
+  const changed = { ...a, baseUrl: "http://127.0.0.1:8766/v1" };
+  await assert.rejects(h.api.loadAIServiceForTest(a.id, changed), /服务地址已更改/);
+  await assert.rejects(h.api.saveAIService(changed, "", true), /服务地址已更改/);
+  await assert.rejects(h.api.saveAIService(changed, "fake-new-key", false), /确认.*发送说明/);
+  assert.deepEqual(h.entries, before);
+  assert.ok(!h.reads.includes(a.secretId));
+  assert.deepEqual(h.writes, []);
+
+  const equivalent = { ...a, baseUrl: a.baseUrl + "/chat/completions/" };
+  assert.equal((await h.api.loadAIServiceForTest(a.id, equivalent)).apiKey, "fake-only-key-a");
+  assert.equal((await h.api.saveAIService(equivalent, "", false)).secretId, a.secretId);
+
+  await h.api.saveAIService(changed, "fake-new-key", true);
+  const selected = await h.api.loadAIConfig();
+  assert.equal(selected.baseUrl, changed.baseUrl);
+  assert.equal(selected.apiKey, "fake-new-key");
+  assert.equal(h.entries.has(a.secretId), false);
+  await assert.rejects(h.api.loadAIServiceForTest(a.id, a), /服务地址已更改/);
+});

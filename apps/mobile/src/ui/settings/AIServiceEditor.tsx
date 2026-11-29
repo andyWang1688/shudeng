@@ -16,6 +16,8 @@ import {
 } from "../../platform/aiConfig";
 import {
   aiConsentScope,
+  aiServiceEndpoint,
+  changedAIEndpointKeyMessage,
   validateServiceDraft,
 } from "../../platform/settings/aiCatalog";
 import { testAIConnection } from "../../platform/aiTest";
@@ -195,13 +197,19 @@ export function AIServiceEditor({
       Alert.alert("操作未完成", message);
     }
   };
+  const checkKey = (value: AIServiceDraft, rawKey: string) => {
+    const key = rawKey.trim();
+    const changedEndpoint = service !== null && aiServiceEndpoint(service) !== aiServiceEndpoint(value);
+    if (!key && changedEndpoint) throw new Error(changedAIEndpointKeyMessage);
+    if (!key && requiresNewKey) throw new Error("请填写 API Key。");
+    return { key, changedEndpoint };
+  };
   const save = async () => {
     if (!begin()) return;
     try {
       const fields = readFields();
       const value = draft(fields);
-      const key = fields.key;
-      if (!key.trim() && requiresNewKey) throw new Error("请填写 API Key。");
+      const { key } = checkKey(value, fields.key);
       const consent =
         service?.consentScope === aiConsentScope(value) ||
         (await confirmAISending(value, "同意并保存"));
@@ -226,14 +234,15 @@ export function AIServiceEditor({
     try {
       const fields = readFields();
       const value = draft(fields);
-      const key = fields.key;
-      if (!key.trim() && requiresNewKey) throw new Error("请填写 API Key。");
+      const { key, changedEndpoint } = checkKey(value, fields.key);
+      if (changedEndpoint && !(await confirmAISending(value, "同意并检查连接"))) return;
+      if (!active() || request.signal.aborted) return;
       const saved =
-        !key.trim() && service ? await loadAIServiceForTest(service.id) : null;
+        !key && service ? await loadAIServiceForTest(service.id, value) : null;
       if (!active() || request.signal.aborted) return;
       const config: AIConfig = {
         ...value,
-        apiKey: key.trim() || saved?.apiKey || "",
+        apiKey: key || saved?.apiKey || "",
       };
       if (!config.apiKey) throw new Error("请填写 API Key。");
       const result = await testAIConnection(config, {
