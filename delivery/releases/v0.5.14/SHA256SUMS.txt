@@ -1,0 +1,3 @@
+80f2bdd02751ff48bb7bb26e7029b4d70eefdde1af7f2824cd03e7bd66e60f10  Shudeng-v0.5.14-ios-simulator.zip
+b51f64ec25a29180cec83ba59c449303fa6b7c804f8f39dffb8e2d01bc31f6ef  INSTALL.md
+01eed7772a70aca4779b12538922ac3d2b2a160ea0444376eca2233915c3286a  release-manifest.json

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "product": "Shudeng",
+  "version": "0.5.14",
+  "build": "27",
+  "release_date": "2026-11-29",
+  "source": {
+    "repository": "https://github.com/andyWang1688/shudeng",
+    "commit": "744921c4027fff14dc5f37540cea7aa8cc83d14b",
+    "tag": "v0.5.14",
+    "mobile_tree": "69d4b14945cc987bbd786f0257c5e2368388f65c",
+    "core_tree": "6e4785922c5f46aea02b2a0f8169588f190a57ad",
+    "reader_web_tree": "23918c9c9d375f1f72508711007e680a0ee67006"
+  },
+  "distribution": {
+    "platform": "iOS Simulator",
+    "architectures": [
+      "arm64"
+    ],
+    "validated_runtime": "iOS 26.5",
+    "app_store": false,
+    "testflight": false,
+    "physical_device": false
+  },
+  "application": {
+    "bundle_id": "dev.shudeng.mobile",
+    "bundle_directory": "Shudeng.app",
+    "binary_sha256": "129a2b57a2d8d0a7446c70db76b14cc7c55109c563a3735fd78ab8bde1f5e120",
+    "js_bundle_sha256": "281d8a3de57b72fc4591cb797bfc27eb5da4eb7074df9e4c59b09d85625ffdea",
+    "signing": "Simulator ad hoc"
+  },
+  "assets": [
+    {
+      "name": "Shudeng-v0.5.14-ios-simulator.zip",
+      "bytes": 29256125,
+      "sha256": "80f2bdd02751ff48bb7bb26e7029b4d70eefdde1af7f2824cd03e7bd66e60f10"
+    },
+    {
+      "name": "INSTALL.md",
+      "bytes": 921,
+      "sha256": "b51f64ec25a29180cec83ba59c449303fa6b7c804f8f39dffb8e2d01bc31f6ef"
+    }
+  ],
+  "packaging": {
+    "native_compile_rerun": true,
+    "xcode": "Xcode 27.2 (27B52)",
+    "minimum_ios": "16.4",
+    "js": "Production Hermes bundle with matching third-party notices",
+    "native_version_metadata": "Simulator distribution copy aligned with Expo config and re-signed"
+  },
+  "validation": {
+    "tests": {
+      "scope": "Focused import lifecycle, legacy index lifecycle and reader tests",
+      "passed": 91,
+      "skipped": 0,
+      "failed": 0
+    },
+    "typecheck": "mobile passed",
+    "website_build": "passed",
+    "package_audit": "passed",
+    "zip_integrity": "passed",
+    "strict_deep_codesign_verify": "passed",
+    "bundled_npm_license_count": 127,
+    "simulator_smoke": "Final ZIP preserved 8 books, 5 annotations and 39 conversations. Opened and exited an EPUB. Selected an existing EPUB in the system picker and saw the duplicate confirmation without adding a row."
+  },
+  "not_validated": [
+    "Full workspace test suite",
+    "Physical device, TestFlight or App Store",
+    "Live model requests with this release",
+    "Injected file and progress write failures on simulator (covered in targeted tests)"
+  ],
+  "evidence": [
+    "docs/validation/2026-11-29/release-v0.5.14.md"
+  ]
+}
