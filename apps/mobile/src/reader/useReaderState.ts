@@ -41,7 +41,9 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   const [readerReady, setReaderReady] = useState(false);
   const [fixedLayout, setFixedLayout] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
-  const [readerReload, setReaderReload] = useState(0);
+  const [retry, setRetry] = useState<{ bookId: string; attempt: number; location?: string; citationLocation?: string } | null>(null);
+  const currentRetry = retry?.bookId === bookId ? retry : null;
+  const readerReload = currentRetry?.attempt ?? 0;
   const [noteBody, setNoteBody] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const savingNoteRef = useRef(false);
@@ -71,6 +73,10 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const latestProgress = useRef<{ locator: StoredReaderLocator; percent: number; chapter: string | null } | null>(null);
   const openingProgress = useRef<typeof latestProgress.current>(null);
+  const recoveryCitation = useRef<string | undefined>(undefined);
+  const failedRetryLocation = useRef<string | undefined>(undefined);
+  const retryOpened = useRef(true);
+  const fallbackPosition = useRef<string | true | undefined>(undefined);
   const lastSavedAt = useRef(0);
   const progressSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,6 +96,10 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     setSelectedAnnotation(null); setSelection(null); setError(null); setNotice(null);
     currentTocHref.current = null; setContents([]); setContentsLoaded(false);
     latestProgress.current = null; openingProgress.current = null; lastSavedAt.current = 0; currentChapter.current = null;
+    recoveryCitation.current = undefined;
+    failedRetryLocation.current = undefined;
+    retryOpened.current = true;
+    fallbackPosition.current = undefined;
     return () => { owner.active = false; };
   }, [bookId]);
 
@@ -191,7 +201,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     }
     const owner = readerOwner.current;
     const latest = latestProgress.current;
-    if (!latest) return true;
+    if (!latest || fallbackPosition.current) return true;
     lastSavedAt.current = Date.now();
     try { await saveBookProgress(bookId, latest); return true; }
     catch (cause) { if (ownsReaderUI(owner) && owner.bookId === bookId) setError('阅读位置尚未保存：' + message(cause)); return false; }
@@ -208,6 +218,11 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
 
   const persistProgress = useCallback((locator: StoredReaderLocator, percent: number, nextChapter: string | null) => {
     latestProgress.current = { locator, percent, chapter: nextChapter };
+    if (fallbackPosition.current && locator.type === 'epub') {
+      if (fallbackPosition.current === true) fallbackPosition.current = locator.cfi;
+      if (fallbackPosition.current === locator.cfi) return;
+      fallbackPosition.current = undefined;
+    }
     const remaining = progressSaveIntervalMs - (Date.now() - lastSavedAt.current);
     if (remaining <= 0) {
       void flushProgress();
@@ -257,6 +272,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
       case 'navigated': {
         const pending = navigationRequests.current.get(event.receipt.operationId);
         if (!pending) break;
+        if (event.receipt.status === 'arrived') recoveryCitation.current = undefined;
         const arrived = event.receipt.progress;
         const locator = arrived && storedLocatorFromReaderLocator(arrived.locator);
         if (event.receipt.status === 'arrived' && arrived && locator) {
@@ -280,6 +296,13 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
       }
       case 'ready':
         readyRef.current = true;
+        if (failedRetryLocation.current && currentRetry && !currentRetry.location) {
+          // Merely reopening at the entry location must not replace the saved position.
+          const locator = openingProgress.current?.locator;
+          fallbackPosition.current = locator?.type === 'epub' ? locator.cfi || true : true;
+        }
+        retryOpened.current = true;
+        failedRetryLocation.current = undefined;
         setFixedLayout(event.fixedLayout === true);
         if (openingProgress.current) {
           latestProgress.current = openingProgress.current;
@@ -290,6 +313,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
         readerRef.current?.requestContents();
         break;
       case 'restarting':
+        recoveryCitation.current = event.citationLocation;
         readyRef.current = false;
         setReaderReady(false);
         setReaderError(null);
@@ -337,11 +361,15 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
       case 'error':
         for (const [operationId, resolve] of navigationRequests.current) resolve({ operationId, status: 'failed', message: event.message });
         navigationRequests.current.clear();
-        if (!readyRef.current) { setReaderError(event.message); openingProgress.current = null; }
+        if (!readyRef.current) {
+          if (!retryOpened.current && currentRetry?.location) failedRetryLocation.current = currentRetry.location;
+          setReaderError(event.message);
+          openingProgress.current = null;
+        }
         else setError('阅读器错误：' + event.message);
         break;
     }
-  }, [annotations, bookId, captureBookmarkContext, ownsReaderUI, persistProgress, saveHighlight, updateBookmarkVisibility]);
+  }, [annotations, bookId, captureBookmarkContext, currentRetry, ownsReaderUI, persistProgress, saveHighlight, updateBookmarkVisibility]);
 
   const requestNavigation = useCallback((command: ReaderNavigationCommand): Promise<ReaderNavigationReceipt> => {
     if (!readyRef.current || !readerRef.current) return Promise.resolve({ operationId: command.operationId, status: 'failed', message: '阅读器尚未准备好' });
@@ -495,7 +523,23 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     if (!enabled) { readerRef.current?.clearSelection(); setSelection(null); setNoteSelection(null); }
   }, []);
   const highlightSelection = useCallback((color = preferredColor.current) => { if (selectionActionsEnabled.current && selection) void saveHighlight(selection.locator, selection.quote, color); }, [saveHighlight, selection]);
-  const retryReader = useCallback(() => { readyRef.current = false; openingProgress.current = null; setReaderReady(false); setReaderError(null); setReaderReload(value => value + 1); }, []);
+  const retryReader = useCallback(() => {
+    const locator = latestProgress.current?.locator;
+    const location = locator?.type === 'epub' && /^epubcfi\(.+\)$/.test(locator.cfi) && locator.cfi !== failedRetryLocation.current
+      ? locator.cfi : undefined;
+    const citationLocation = recoveryCitation.current;
+    readyRef.current = false;
+    retryOpened.current = false;
+    openingProgress.current = null;
+    setReaderReady(false);
+    setReaderError(null);
+    setRetry(previous => ({
+      bookId,
+      attempt: previous?.bookId === bookId ? previous.attempt + 1 : 1,
+      ...(location ? { location } : {}),
+      ...(citationLocation ? { citationLocation } : {}),
+    }));
+  }, [bookId]);
   const getLatestLocator = useCallback(() => latestProgress.current?.locator ?? null, []);
   const seedAnnotations = useMemo<readonly ReaderAnnotationSeed[]>(() => annotations.flatMap(annotation => {
     const seed = annotationSeedFromShelfAnnotation(annotation, 'EPUB');
@@ -505,6 +549,7 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   return {
     readerRef, readerTheme: preferences.theme, preferences, preferencesLoaded, applyPreferences,
     annotations, replaceAnnotations, notice, error, setError, selection, readerReady, fixedLayout, readerError, readerReload,
+    retryLocation: currentRetry?.location, retryCitationLocation: currentRetry?.citationLocation,
     noteBody, setNoteBody, savingNote, saveBookmark, saveNote, beginNoteSelection, removeAnnotation, changeHighlightColor,
     highlightSelection, cancelSelection, setSelectionActionsEnabled, retryReader, getLatestLocator, seedAnnotations, onReaderEvent,
     selectedAnnotation, setSelectedAnnotation, editingAnnotation, setEditingAnnotation,

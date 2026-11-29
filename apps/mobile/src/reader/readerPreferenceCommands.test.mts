@@ -255,7 +255,7 @@ test("native EPUB restores the reading position and annotations after WebKit rec
         initialCitationLocation: "epubcfi(/6/22!/4/2,/1:0,/1:12)",
       },
     });
-    assert.equal(reader.events.at(-1)?.type, "restarting");
+    assert.deepEqual(reader.events.at(-1), { type: "restarting", citationLocation: "epubcfi(/6/22!/4/2,/1:0,/1:12)" });
     await reader.loaded();
     const reopened = await reader.drain();
     const openingAgain = reopened.find(message => message.type === "reader:open");
@@ -268,6 +268,20 @@ test("native EPUB restores the reading position and annotations after WebKit rec
     await reader.ready();
     const restored = await reader.drain();
     assert.ok(restored.some(message => message.type === "reader:annotation:add" && message.payload.id === "annotation-a"));
+  } finally { await reader.unmount(); }
+});
+
+test("a remounted EPUB opens the retry position and applies a separate citation overlay", async () => {
+  const initialLocation = "epubcfi(/6/24!/4/2/2:5)";
+  const initialCitationLocation = "epubcfi(/6/22!/4/2,/1:0,/1:12)";
+  const reader = await mount(true, { initialLocation, initialCitationLocation });
+  try {
+    await reader.loaded();
+    const messages = await reader.drain();
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "reader:open");
+    assert.equal(messages[0].payload.initialLocation, initialLocation);
+    assert.equal(messages[0].payload.initialCitationLocation, initialCitationLocation);
   } finally { await reader.unmount(); }
 });
 

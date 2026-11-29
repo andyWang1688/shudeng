@@ -9,7 +9,7 @@ import type { ReaderWebViewHandle, ReaderWebViewProps } from './ReaderWebView';
 export type { ReaderEvent } from './readerProtocol';
 
 /** Web uses the same protocol and persistent annotation identities as the native WebView. */
-export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewProps>(function ReaderWebView({ bookId, initialLocation, openOverride, initialAnnotations, selectionActionsEnabled = true, theme = 'light', fontScale = 1, letterSpacing = defaultReaderSpacing.letterSpacing, lineSpacing = defaultReaderSpacing.lineSpacing, flow = 'paginated', onEvent, onTap }, ref) {
+export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewProps>(function ReaderWebView({ bookId, initialLocation, initialCitationLocation, openOverride, initialAnnotations, selectionActionsEnabled = true, theme = 'light', fontScale = 1, letterSpacing = defaultReaderSpacing.letterSpacing, lineSpacing = defaultReaderSpacing.lineSpacing, flow = 'paginated', onEvent, onTap }, ref) {
   const palette = usePalette();
   const styles = useMemo(() => makeStyles(palette), [palette]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -45,14 +45,14 @@ export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewP
       }
       const base = { type: 'reader:open', payload: { ...openOverride, url: `inline://${openOverride.format}` } };
       const spacing = openOverride.format === 'epub' ? { spacing: { letterSpacing, lineSpacing } } : {};
-      send({ ...base, payload: { ...base.payload, theme, fontSize: fontScale * 18.5, ...spacing, flow, selectionActionsEnabled, ...(initialLocation ? { initialLocation } : {}) } });
+      send({ ...base, payload: { ...base.payload, theme, fontSize: fontScale * 18.5, ...spacing, flow, selectionActionsEnabled, ...(initialLocation ? { initialLocation } : {}), ...(initialCitationLocation ? { initialCitationLocation } : {}) } });
       const doc = target.document;
       const style = doc.createElement('style');
       style.textContent = '#chrome,#footer{display:none!important} #app{padding:0!important}';
       doc.head.append(style);
     };
     setReady(false); sent.current.clear(); deliver();
-  }, [flow, fontScale, initialLocation, letterSpacing, lineSpacing, openOverride, selectionActionsEnabled, send, sourceError, theme]);
+  }, [flow, fontScale, initialCitationLocation, initialLocation, letterSpacing, lineSpacing, openOverride, selectionActionsEnabled, send, sourceError, theme]);
   useEffect(() => {
     const listener = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;

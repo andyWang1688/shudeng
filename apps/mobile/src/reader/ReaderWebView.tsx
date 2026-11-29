@@ -31,6 +31,7 @@ export type ReaderOpenOverride = {
 export type ReaderWebViewProps = {
   readonly bookId: string;
   readonly initialLocation: string | undefined;
+  readonly initialCitationLocation?: string | undefined;
   readonly openOverride: ReaderOpenOverride | undefined;
   readonly initialAnnotations?: readonly ReaderAnnotationSeed[];
   /** 是否显示 ReaderWebView 内置选字浮层；宿主自己渲染选字栏时传 false。默认 true。 */
@@ -69,7 +70,7 @@ type SelectionState = {
  * Expo Web 使用 ReaderWebView.web.tsx 的 iframe 实现；这里只在 iOS/Android 生效。
  */
 export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewProps>(function ReaderWebView(
-  { bookId, initialLocation, openOverride, initialAnnotations, selectionBar = true, selectionActionsEnabled = true, theme = 'light', fontScale = 1, letterSpacing = defaultReaderSpacing.letterSpacing, lineSpacing = defaultReaderSpacing.lineSpacing, flow = 'paginated', onTap, onEvent },
+  { bookId, initialLocation, initialCitationLocation, openOverride, initialAnnotations, selectionBar = true, selectionActionsEnabled = true, theme = 'light', fontScale = 1, letterSpacing = defaultReaderSpacing.letterSpacing, lineSpacing = defaultReaderSpacing.lineSpacing, flow = 'paginated', onTap, onEvent },
   ref,
 ) {
   const palette = usePalette();
@@ -155,9 +156,10 @@ export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewP
     const recovery = restartPosition.current;
     restartPosition.current = null;
     const location = recovery?.initialLocation ?? initialLocation;
+    const citationLocation = recovery ? recovery.initialCitationLocation : initialCitationLocation;
     const payload = { type: 'reader:open', payload: { format: openOverride.format, url: `inline://${openOverride.format}`, title: openOverride.title, ...('dataBase64' in openOverride ? { dataBase64: openOverride.dataBase64 } : { archive }), mimeType: openOverride.mimeType, theme, fontSize, flow: engineFlow, ...(location ? { initialLocation: location } : {}),
       ...(recovery?.initialScrollViewport ? { initialScrollViewport: recovery.initialScrollViewport } : {}),
-      ...(recovery?.initialCitationLocation ? { initialCitationLocation: recovery.initialCitationLocation } : {}) } };
+      ...(citationLocation ? { initialCitationLocation: citationLocation } : {}) } };
     const spacing = { letterSpacing, lineSpacing };
     const isEpub = payload.payload.format === 'epub';
     const opening = { ...payload, payload: { ...payload.payload, selectionActionsEnabled, ...(isEpub ? { spacing } : {}) } };
@@ -176,7 +178,7 @@ export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewP
         deliver();
       })(); true;
     `);
-  }, [archive, engineFlow, fileUri, fontSize, hasSource, initialLocation, letterSpacing, lineSpacing, nativeSurface, openOverride, selectionActionsEnabled, send, theme]);
+  }, [archive, engineFlow, fileUri, fontSize, hasSource, initialCitationLocation, initialLocation, letterSpacing, lineSpacing, nativeSurface, openOverride, selectionActionsEnabled, send, theme]);
 
   useImperativeHandle(ref, () => ({
     highlightSelection: (locator: ReaderLocator, quote: string) => { if (selectionActionsEnabled) onEvent({ type: 'annotationAdded', locator, quote }); },
@@ -279,13 +281,14 @@ export const ReaderWebView = memo(forwardRef<ReaderWebViewHandle, ReaderWebViewP
           if (typeof value !== 'object' || value === null) return;
           const native = value as { type?: string; payload?: { id?: number; acknowledgedCommandId?: number; initialLocation?: string; initialScrollViewport?: unknown; initialCitationLocation?: string } };
           if (native.type === 'native:restarting') {
-            eventHandler.current({ type: 'restarting' });
             const { initialLocation, initialScrollViewport, initialCitationLocation } = native.payload ?? {};
+            const citationLocation = typeof initialCitationLocation === 'string' && initialCitationLocation ? initialCitationLocation : undefined;
             restartPosition.current = {
               ...(typeof initialLocation === 'string' && initialLocation ? { initialLocation } : {}),
               ...(initialScrollViewport && typeof initialScrollViewport === 'object' ? { initialScrollViewport } : {}),
-              ...(typeof initialCitationLocation === 'string' && initialCitationLocation ? { initialCitationLocation } : {}),
+              ...(citationLocation ? { initialCitationLocation: citationLocation } : {}),
             };
+            eventHandler.current({ type: 'restarting', ...(citationLocation ? { citationLocation } : {}) });
             const acknowledged = native.payload?.acknowledgedCommandId;
             if (typeof acknowledged === 'number' && acknowledged > nativeAcknowledgedId.current) nativeAcknowledgedId.current = acknowledged;
             setNativeCommands([]);

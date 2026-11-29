@@ -229,7 +229,8 @@ function ReaderContent({
             key={bookId + "-" + reader.readerReload}
             ref={reader.readerRef}
             bookId={bookId}
-            initialLocation={initialLocation}
+            initialLocation={reader.retryLocation ?? initialLocation}
+            initialCitationLocation={reader.retryCitationLocation}
             openOverride={openOverride}
             initialAnnotations={reader.seedAnnotations}
             selectionBar={false}
