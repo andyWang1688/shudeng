@@ -147,9 +147,7 @@ describe('book import and removal lifecycle', () => {
       await expect(importBookAsset(asset, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
       expect((await state.layer!.store.getBook(id))?.removedAt).toBe(removedAt);
       expect(state.cancelIndex).not.toHaveBeenCalled();
-      if (removedAt === null) {
-        expect(state.resumeIndexes).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id, removedAt: null })], true);
-      } else expect(state.resumeIndexes).not.toHaveBeenCalled();
+      expect(state.resumeIndexes).not.toHaveBeenCalled();
       expect(state.reads).toBe(0);
     } finally {
       verifier.mockRestore();

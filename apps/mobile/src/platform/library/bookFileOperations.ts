@@ -77,7 +77,7 @@ export async function recordBookIndexState(driver: SQLiteDriver, book: Pick<Save
   );
 }
 
-const busy = new Set<string>();
+const busy = new Map<string, { changesPublication: boolean }>();
 type MissingImport = BookFileIntent & { readonly book: SaveBookInput };
 class MissingImportFileError extends Error {
   constructor() {
@@ -86,12 +86,18 @@ class MissingImportFileError extends Error {
 }
 let recovery: Promise<ReadonlyMap<string, MissingImport>> | null = null;
 
-export function isBookFileOperationActive(id: string): boolean { return busy.has(id); }
+export function isBookFileOperationActive(id: string): boolean { return busy.get(id)?.changesPublication === true; }
 
-export function lockBookFileOperation(id: string): () => void {
+export function lockBookFileOperation(id: string, changesPublication = true): () => void {
   if (busy.has(id)) throw new Error('这本书正在处理中，请完成后重试');
-  busy.add(id);
+  busy.set(id, { changesPublication });
   return () => { busy.delete(id); };
+}
+
+export function markBookFileReplacing(id: string): void {
+  const lock = busy.get(id);
+  if (!lock) throw new Error('这本书未锁定，无法替换文件');
+  lock.changesPublication = true;
 }
 
 export async function saveBookFileIntent(id: string, intent: BookFileIntent): Promise<void> {

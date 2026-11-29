@@ -14,7 +14,7 @@ import {
 import { detectBookFormat, engineFormatOf, formatOf, formatProgressLabel } from './pure';
 import { ensureProgressTable, loadAllBookProgress } from './progress';
 import { cancelConversationRun, listConversationIdsForBook, markConversationsDeleted } from './conversations';
-import { deleteBookRecords, lockBookFileOperation, recoverBookFileIntent, recoverBookFileOperations, removeBookIndexRecords, saveBookFileIntent, type BookFileIntent } from './bookFileOperations';
+import { deleteBookRecords, lockBookFileOperation, markBookFileReplacing, recoverBookFileIntent, recoverBookFileOperations, removeBookIndexRecords, saveBookFileIntent, type BookFileIntent } from './bookFileOperations';
 import { loadBookCover } from './bookCovers';
 import type { ImportBookResult, ShelfBookRecord } from './types';
 import { pdfImportConfirmation, type PdfImportInfo } from './pdfImport';
@@ -99,7 +99,8 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
     const booksDirectory = new Directory(Paths.document, 'Books');
     if (!booksDirectory.exists) booksDirectory.create({ intermediates: true });
     const target = new File(booksDirectory, id + '.' + engineFormat);
-    const releaseLock = lockBookFileOperation(id);
+    // Reserve the operation exclusively while checking bytes; indexing may still read the same file.
+    const releaseLock = lockBookFileOperation(id, false);
     let duplicate: boolean;
     const resumeExistingIndex = () => {
       if (existing) void resumeAvailableBookIndexes([{ ...existing, removedAt: null }], true).catch(error => console.warn('书内文字恢复失败', error));
@@ -115,7 +116,7 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
         (await target.digest('SHA-256').catch(() => '')).toLowerCase() === digest);
       assertNotAborted(options.signal);
     } catch (error) {
-      finish(existing?.removedAt === null);
+      finish(false);
       throw error;
     }
     if (existing && duplicate) {
@@ -140,6 +141,7 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
     let preparation: { readonly book: BookIdentity; readonly content: BookContent } | undefined;
     try {
       // Only a replacement needs to stop native reads before changing publication files.
+      markBookFileReplacing(id);
       await cancelBookIndexing(id);
       assertNotAborted(options.signal);
       await saveBookFileIntent(id, intent);

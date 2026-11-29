@@ -3,7 +3,7 @@ import { ParagraphTextChunker, SqliteSearchIndex, type EmbeddingProvider, type E
 import { createNodeSQLiteDriver, type NodeSQLiteDriver } from '@shudeng/core/db/testing';
 import { createShudengDataLayer, type ShudengDataLayer } from '../../db/engine';
 const digest = 'c'.repeat(64);
-const state = vi.hoisted(() => ({ layer: null as ShudengDataLayer | null, embed: null as EmbeddingProvider['embed'] | null, files: new Map<string, Uint8Array>(), reads: [] as string[], closes: 0 }));
+const state = vi.hoisted(() => ({ layer: null as ShudengDataLayer | null, embed: null as EmbeddingProvider['embed'] | null, files: new Map<string, Uint8Array>(), reads: [] as string[], closes: 0, beforeDigest: undefined as ((uri: string) => Promise<void>) | undefined }));
 vi.mock('../../db', () => ({ getDataLayer: async () => state.layer }));
 vi.mock('../../embedding', () => ({ embeddingStatus: async () => ({ available: true, modelId: 'test', dimension: 1 }), getEmbeddingProvider: () => ({ modelId: 'test', dimension: 1, embed: (...args: Parameters<EmbeddingProvider['embed']>) => state.embed!(...args) }) }));
 vi.mock('expo-file-system', () => {
@@ -11,7 +11,7 @@ vi.mock('expo-file-system', () => {
   class File {
     uri: string; constructor(...values: (string | { uri: string })[]) { this.uri = join(values); }
     get exists() { return state.files.has(this.uri); }
-    async digest() { return 'c'.repeat(64); }
+    async digest() { await state.beforeDigest?.(this.uri); return 'c'.repeat(64); }
     async copy(target: File) { state.files.set(target.uri, state.files.get(this.uri)!); }
     async move(target: File) { const bytes = state.files.get(this.uri); if (!bytes) throw new Error('missing'); state.files.set(target.uri, bytes); state.files.delete(this.uri); this.uri = target.uri; }
     delete() { state.files.delete(this.uri); }
@@ -30,14 +30,14 @@ vi.mock('../../epubArchive', () => ({ openEpubArchive: async (): Promise<EpubRes
 vi.mock('../progress', () => ({ ensureProgressTable: async () => state.layer, loadAllBookProgress: async () => new Map() }));
 vi.mock('../conversations', () => ({ listConversationIdsForBook: async () => [], markConversationsDeleted: () => () => {}, cancelConversationRun: () => {} }));
 vi.mock('../bookCovers', () => ({ loadBookCover: async () => undefined }));
-import { cancelBookIndexing, getLocalBookIndexStatus, indexImportedBook, rebuildBookIndex, resumeAvailableBookIndexes } from '../../ai/bookIndex';
+import { cancelBookIndexing, getLocalBookIndexStatus, indexImportedBook, rebuildBookIndex } from '../../ai/bookIndex';
 import { importBookAsset, deleteShelfBook } from '../import';
 
 let driver: NodeSQLiteDriver;
 const book = { id: 'batch-book', title: '批次书', format: 'epub' as const, sourceHash: digest };
 const content = { title: null, author: null, chapters: [{ ordinal: 1, title: '章', href: 'one.xhtml', text: '第一章的文字。'.repeat(360) }, { ordinal: 2, title: '结束', text: '结束' }] };
 const chunks = new ParagraphTextChunker().chunk({ book, chapters: content.chapters });
-beforeEach(async () => { driver = createNodeSQLiteDriver(); state.layer = await createShudengDataLayer(driver); state.files.clear(); state.reads = []; state.closes = 0; await state.layer.store.saveBook(book); state.embed = async texts => texts.map(() => new Float32Array([1])); });
+beforeEach(async () => { driver = createNodeSQLiteDriver(); state.layer = await createShudengDataLayer(driver); state.files.clear(); state.reads = []; state.closes = 0; state.beforeDigest = undefined; await state.layer.store.saveBook(book); state.embed = async texts => texts.map(() => new Float32Array([1])); });
 afterEach(async () => { await cancelBookIndexing(book.id); await cancelBookIndexing('queued-book'); await cancelBookIndexing(digest); await driver.close(); });
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
@@ -83,17 +83,31 @@ describe('mobile chapter indexing lifecycle', () => {
     const stopping = cancelBookIndexing(book.id); release.resolve([]); await stopping; await runningRejected;
   });
 
-  it('a duplicate import cancels/joins its old writer and resumes despite the startup attempt marker', async () => {
-    state.files.set('file:///documents/Books/' + book.id + '.epub', new Uint8Array([1, 2]));
-    const entered = deferred<void>(), release = deferred<Float32Array[]>(); let signal: { readonly aborted: boolean } | undefined;
-    state.embed = async (texts, options) => { signal = options?.signal; entered.resolve(); await release.promise; return texts.map(() => new Float32Array([1])); };
-    await resumeAvailableBookIndexes([(await state.layer!.store.getBook(book.id))!]); await entered.promise;
+  it('does not interrupt an active index while duplicate import verifies the original file', async () => {
+    const target = 'file:///documents/Books/' + book.id + '.epub';
+    state.files.set(target, new Uint8Array([1, 2]));
+    const embeddingStarted = deferred<void>(), finishEmbedding = deferred<void>();
+    const digestStarted = deferred<void>(), finishDigest = deferred<void>();
+    state.embed = async texts => { embeddingStarted.resolve(); await finishEmbedding.promise; return texts.map(() => new Float32Array([1])); };
+    const indexing = indexImportedBook(book, content);
+    await embeddingStarted.promise;
+    state.beforeDigest = async uri => {
+      if (uri !== target) return;
+      digestStarted.resolve();
+      await finishDigest.promise;
+    };
     const asset = { uri: 'file:///picked/duplicate.epub', name: 'duplicate.epub', mimeType: 'application/epub+zip' }; state.files.set(asset.uri, new Uint8Array([1, 2]));
     const duplicate = importBookAsset(asset);
-    await vi.waitFor(() => { expect(signal?.aborted).toBe(true); });
-    state.embed = async texts => texts.map(() => new Float32Array([1])); release.resolve([]);
-    expect(await duplicate).toMatchObject({ status: 'imported', book: { id: book.id } });
-    await vi.waitFor(async () => { expect(await getLocalBookIndexStatus(book.id)).toMatchObject({ state: 'ready', available: true, semantic: true }); });
+    await digestStarted.promise;
+    finishEmbedding.resolve();
+    try {
+      await expect(indexing).resolves.toMatchObject({ available: true, semantic: true });
+    } finally {
+      finishDigest.resolve();
+      await duplicate;
+    }
+    expect(await duplicate).toMatchObject({ status: 'imported', book: { id: book.id }, isDuplicate: true });
+    expect(await getLocalBookIndexStatus(book.id)).toMatchObject({ state: 'ready', available: true, semantic: true });
   });
 
   it('keeps valid import readable while model preparation is still pending and records failure afterwards', async () => {
