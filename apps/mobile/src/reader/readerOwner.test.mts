@@ -241,6 +241,57 @@ test("reading progress updates the saved location without rerendering the EPUB i
   } finally { await h.unmount(); }
 });
 
+test("EPUB exit waits for a newly confirmed location and can retry its failed save", async () => {
+  const firstWrite = gate();
+  const nextWrite = gate();
+  const nextWriteStarted = gate();
+  const writes: string[] = [];
+  const first = "epubcfi(/6/2!/4/2/1:0)";
+  const next = "epubcfi(/6/8!/4/6/1:10)";
+  let stored: string | undefined;
+  const h = await mount({ saveBookProgress: async (_bookId: string, progress: any) => {
+    const cfi = progress.locator.cfi;
+    writes.push(cfi);
+    if (writes.length === 1) await firstWrite.promise;
+    if (writes.length === 2) {
+      nextWriteStarted.release();
+      await nextWrite.promise;
+      throw new Error("mock SQLite write failed");
+    }
+    stored = cfi;
+  } }, []);
+  const progressAt = (cfi: string) => ({ type: "progress", percent: 0.5, locator: { type: "epub", cfi } });
+  try {
+    h.state.readerRef.current = { requestContents() {} };
+    await h.act(() => {
+      h.state.onReaderEvent(progressAt(first));
+      h.state.onReaderEvent({ type: "ready" });
+    });
+    const savingBeforeExit = h.state.flushProgress();
+    await h.act(() => h.state.onReaderEvent(progressAt(next)));
+    assert.deepEqual(writes, [first]);
+    firstWrite.release();
+    const firstCompletion = await Promise.race([
+      nextWriteStarted.promise.then(() => "next write"),
+      savingBeforeExit.then(() => "exit"),
+    ]);
+    assert.equal(firstCompletion, "next write", "the old successful write must not allow exit");
+    assert.equal(stored, first);
+    await h.act(async () => {
+      nextWrite.release();
+      assert.equal(await savingBeforeExit, false);
+    });
+    assert.match(h.state.error, /mock SQLite write failed/);
+    await h.act(async () => assert.equal(await h.state.flushProgress(), true));
+    assert.deepEqual(writes, [first, next, next]);
+    assert.equal(stored, next);
+  } finally {
+    firstWrite.release();
+    nextWrite.release();
+    await h.unmount();
+  }
+});
+
 test("a fast directory round trip saves the restored paragraph even when the reader stays idle", async () => {
   let now = 2_000;
   let sequence = 0;

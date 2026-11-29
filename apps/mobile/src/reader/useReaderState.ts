@@ -21,6 +21,7 @@ type Options = {
   readonly onAnnotationsChanged?: ((annotations: readonly ShelfAnnotation[]) => void) | undefined;
 };
 type ReaderOwner = { active: boolean; readonly bookId: string };
+type ReaderProgress = { locator: StoredReaderLocator; percent: number; chapter: string | null };
 const progressSaveIntervalMs = 1200;
 
 export function useReaderState({ bookId, initialAnnotations, onAnnotationsChanged }: Options) {
@@ -71,8 +72,9 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
   const searchRequest = useRef(0);
   const [preferences, setPreferences] = useState<ReaderPreferences>({ format: 'epub', theme: 'light', fontScale: 1, flow: 'paginated', ...defaultReaderSpacing });
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
-  const latestProgress = useRef<{ locator: StoredReaderLocator; percent: number; chapter: string | null } | null>(null);
-  const openingProgress = useRef<typeof latestProgress.current>(null);
+  const latestProgress = useRef<ReaderProgress | null>(null);
+  const openingProgress = useRef<ReaderProgress | null>(null);
+  const progressWrite = useRef<{ owner: ReaderOwner; progress: ReaderProgress; write: Promise<boolean> } | null>(null);
   const recoveryCitation = useRef<string | undefined>(undefined);
   const failedRetryLocation = useRef<string | undefined>(undefined);
   const retryOpened = useRef(true);
@@ -194,18 +196,36 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     onAnnotationsChanged?.(next);
   }, [bookId, onAnnotationsChanged, ownsReaderUI]);
 
-  const flushProgress = useCallback(async () => {
+  const saveProgress = useCallback((owner: ReaderOwner, progress: ReaderProgress | null) => {
     if (progressSaveTimer.current !== null) {
       clearTimeout(progressSaveTimer.current);
       progressSaveTimer.current = null;
     }
-    const owner = readerOwner.current;
-    const latest = latestProgress.current;
-    if (!latest || fallbackPosition.current) return true;
+    if (!progress || fallbackPosition.current) return Promise.resolve(true);
+    const pending = progressWrite.current;
+    if (pending?.owner === owner && pending.progress === progress) return pending.write;
     lastSavedAt.current = Date.now();
-    try { await saveBookProgress(bookId, latest); return true; }
-    catch (cause) { if (ownsReaderUI(owner) && owner.bookId === bookId) setError('阅读位置尚未保存：' + message(cause)); return false; }
-  }, [bookId, ownsReaderUI]);
+    const write = (pending?.write ?? Promise.resolve()).then(async () => {
+      try { await saveBookProgress(owner.bookId, progress); return true; }
+      catch (cause) {
+        if (ownsReaderUI(owner) && latestProgress.current === progress) setError('阅读位置尚未保存：' + message(cause));
+        return false;
+      }
+    }).finally(() => { if (progressWrite.current?.write === write) progressWrite.current = null; });
+    progressWrite.current = { owner, progress, write };
+    return write;
+  }, [ownsReaderUI]);
+
+  const flushProgress = useCallback(async () => {
+    const owner = readerOwner.current;
+    if (owner.bookId !== bookId) return false;
+    while (true) {
+      const progress = latestProgress.current;
+      const saved = await saveProgress(owner, progress);
+      // A relocation during the save may still be waiting for its throttle timer.
+      if (!ownsReaderUI(owner) || progress === latestProgress.current) return saved;
+    }
+  }, [bookId, ownsReaderUI, saveProgress]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => { if (state !== 'active') void flushProgress(); });
@@ -225,12 +245,12 @@ export function useReaderState({ bookId, initialAnnotations, onAnnotationsChange
     }
     const remaining = progressSaveIntervalMs - (Date.now() - lastSavedAt.current);
     if (remaining <= 0) {
-      void flushProgress();
+      void saveProgress(readerOwner.current, latestProgress.current);
     } else if (progressSaveTimer.current === null) {
       // Save the final position even if there is no next relocation or close event.
-      progressSaveTimer.current = setTimeout(() => { void flushProgress(); }, remaining);
+      progressSaveTimer.current = setTimeout(() => { void saveProgress(readerOwner.current, latestProgress.current); }, remaining);
     }
-  }, [flushProgress]);
+  }, [saveProgress]);
 
   const bookmarkSeeds = useMemo(() => annotations.flatMap(annotation => {
     if (annotation.kind !== 'bookmark' || !annotation.locator) return [];
