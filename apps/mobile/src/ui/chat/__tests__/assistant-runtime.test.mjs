@@ -13,12 +13,12 @@ describe('assistant-ui persisted book message boundary', () => {
     expect(bookTurnToAssistantMessage(turn({ text: code })).content.at(-1).text).toBe(code);
     expect(bookTurnToAssistantMessage(turn({ role: 'user', text: wire })).content[0].text).toBe(wire);
   });
-  it('renders a readable error for both the historical failed turn and its failed tool', () => {
+  it('keeps the readable error on a failed turn when its tool card is hidden', () => {
     const error = 'Recursion limit of 16 reached without hitting a stop condition.';
     const message = bookTurnToAssistantMessage(turn({ status: 'error', error,
       tools: [{ callId: 'old', name: 'search_book', status: 'error', preview: error }] }));
     expect(message.status.error).toContain('查书步骤已达到上限');
-    expect(message.content[0].result).toBe(message.status.error);
+    expect(message.content.some(part => part.type === 'tool-call')).toBe(false);
   });
   it('shows the original user question instead of the Agent prompt and keeps the persisted id', () => {
     const message = bookTurnToAssistantMessage(turn({ role: 'user', text: '这段话为什么这样说？',
@@ -38,17 +38,16 @@ describe('assistant-ui persisted book message boundary', () => {
     expect(assistantMessageStatus(turn())).toEqual({ type: 'complete', reason: 'stop' });
   });
 
-  it('keeps running, successful and failed tool calls distinct and does not invent a running result', () => {
+  it('shows thinking and answer text without exposing tool activity from a saved turn', () => {
     const message = bookTurnToAssistantMessage(turn({ reasoning: '核查原文', tools: [
       { callId: 'running', name: 'search_book', status: 'running' },
       { callId: 'done', name: 'read_book_passage', status: 'done', preview: '确切原文' },
       { callId: 'failed', name: 'get_book_outline', status: 'error', detail: '目录无法读取' },
     ] }));
-    expect(message.content[0]).toEqual({ type: 'reasoning', text: '核查原文' });
-    const tools = message.content.filter(part => part.type === 'tool-call');
-    expect(tools[0]).not.toHaveProperty('result');
-    expect(tools[1]).toMatchObject({ toolCallId: 'done', result: '确切原文' });
-    expect(tools[2]).toMatchObject({ toolCallId: 'failed', result: '目录无法读取', isError: true });
+    expect(message.content).toEqual([
+      { type: 'reasoning', text: '核查原文' },
+      { type: 'text', text: '回答正文' },
+    ]);
   });
 
   it('exposes only saved provider sources and leaves book locators outside external URLs', () => {

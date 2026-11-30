@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type ElementRef } from 'react';
 import { AccessibilityInfo, FlatList, Text, View } from 'react-native';
-import type { CitationTarget, QuestionPresentation, QuestionScroll } from '../reader-question/session';
+import type { CitationTarget, QuestionPresentation, QuestionScroll, ReferenceResult } from '../reader-question/session';
 import { useQuestionAppearance } from '../reader-question/ReaderQuestionProvider';
 
 type Frame = { y: number; height: number };
@@ -24,7 +24,7 @@ function measureWindow(node: ElementRef<typeof View>): Promise<Frame | null> {
 }
 
 /** Shared reference/geometry anchor. Every async correction belongs to one layout and interaction. */
-export function useChatListScroll<T extends { readonly id: string }>(presentation: QuestionPresentation, onOpenCitation: (target: CitationTarget) => void) {
+export function useChatListScroll<T extends { readonly id: string }>(presentation: QuestionPresentation, onOpenCitation: (target: CitationTarget) => Promise<ReferenceResult>) {
   const list = useRef<FlatList<T>>(null);
   const viewport = useRef<ElementRef<typeof View>>(null);
   const rows = useRef(new Map<string, ElementRef<typeof View>>());
@@ -39,6 +39,8 @@ export function useChatListScroll<T extends { readonly id: string }>(presentatio
   const restoration = useRef(restoring(saved.current));
   const interaction = useRef(0);
   const captureRevision = useRef(0);
+  // Keep the accepted target through capture, navigation, and return to this sheet.
+  const citationOpen = useRef<'idle' | 'pending' | 'opened'>('idle');
   const scheduled = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     live.current = true;
@@ -71,11 +73,13 @@ export function useChatListScroll<T extends { readonly id: string }>(presentatio
       ? { offset: offset.current, anchorId: first.id, anchorOffset: first.y - measured.viewportY }
       : { offset: offset.current };
   }, [measure]);
-  const capture = useCallback(async () => {
+  const capture = useCallback(async (referenceFocus?: string) => {
     const revision = ++captureRevision.current, drag = interaction.current;
     const scroll = await readScroll();
-    if (!live.current || revision !== captureRevision.current || drag !== interaction.current) return;
-    saved.current = scroll; presentation.update({ scroll }, false);
+    if (!live.current || revision !== captureRevision.current || drag !== interaction.current) return false;
+    saved.current = scroll;
+    presentation.update({ scroll, ...(referenceFocus ? { referenceFocus, restoreReferenceFocus: false } : {}) }, false);
+    return true;
   }, [presentation, readScroll]);
   const restoreRef = useRef<() => void>(() => {});
   const scheduleRestore = useCallback(() => {
@@ -122,6 +126,7 @@ export function useChatListScroll<T extends { readonly id: string }>(presentatio
   useLayoutEffect(() => { restoreRef.current = restore; }, [restore]);
   useQuestionAppearance(presentation, () => {
     appeared.current = true;
+    if (citationOpen.current === 'opened') citationOpen.current = 'idle';
     if (presentation.getSnapshot().restoreReferenceFocus) {
       saved.current = presentation.getSnapshot().scroll;
       restoration.current = restoring(saved.current);
@@ -134,8 +139,19 @@ export function useChatListScroll<T extends { readonly id: string }>(presentatio
   const registerCitation = useCallback((key: string, element: ElementRef<typeof View> | ElementRef<typeof Text> | null) => {
     if (element) citations.current.set(key, element); else citations.current.delete(key); restoreFocus();
   }, [restoreFocus]);
-  const openCitation = useCallback((target: CitationTarget) => {
-    appeared.current = false; void capture().then(() => { if (live.current) onOpenCitation(target); });
+  const openCitation = useCallback(async (target: CitationTarget, referenceFocus: string) => {
+    if (citationOpen.current !== 'idle') return;
+    citationOpen.current = 'pending';
+    try {
+      if (!await capture(referenceFocus) || !live.current) return;
+      appeared.current = false;
+      const result = await onOpenCitation(target);
+      if (result.status === 'opened') {
+        if (!appeared.current) citationOpen.current = 'opened';
+      } else if (live.current) appeared.current = true;
+    } finally {
+      if (citationOpen.current === 'pending') citationOpen.current = 'idle';
+    }
   }, [capture, onOpenCitation]);
   const releaseReferenceAnchor = useCallback(() => {
     // A new question starts a new scroll intent. An in-flight measurement
@@ -167,6 +183,8 @@ export function useChatListScroll<T extends { readonly id: string }>(presentatio
         presentation.update({ scroll: { ...presentation.getSnapshot().scroll, offset: offset.current } }, false);
       else restore();
     }, [presentation, restore]),
-    endDrag: useCallback(() => { if (restoration.current.done) void capture(); }, [capture]),
+    endDrag: useCallback(() => {
+      if (restoration.current.done && citationOpen.current === 'idle') void capture();
+    }, [capture]),
   };
 }

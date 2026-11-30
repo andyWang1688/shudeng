@@ -22,6 +22,7 @@ import { resolveProviderEndpoint } from './provider-endpoint.js';
 import { createProviderFetch, type ProviderFetch } from './provider-transport.js';
 import { ProviderAsyncCaller } from './provider-retry.js';
 import { observeResponseActivity } from './response-activity.js';
+import { contentText } from './request-context.js';
 import { isDeepSeekWebTool, resolveWebSearchPolicy, type AgentWebSearchConfig, type WebSearchPolicy } from './web-search.js';
 
 export type AgentProvider = 'openai' | 'anthropic' | 'deepseek';
@@ -151,24 +152,28 @@ interface DeepSeekReasoningState {
   lastMessages: BaseMessage[];
 }
 
-/** 在发请求前把历史 assistant 的 reasoning_content 补回（DeepSeek 工具循环硬要求）。 */
-async function echoReasoningFetch(
+/** DeepSeek expects plain system text and the original assistant reasoning in tool loops. */
+async function deepSeekRequestFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   state: DeepSeekReasoningState,
   fetch: ProviderFetch,
 ): Promise<Response> {
   let nextInit = init;
-  if (init?.body && typeof init.body === 'string' && state.lastMessages.length) {
+  if (typeof init?.body === 'string') {
     try {
       const body: unknown = JSON.parse(init.body);
       if (typeof body === 'object' && body !== null) {
         const record = body as Record<string, unknown>;
         if (Array.isArray(record.messages)) {
-          record.messages = injectReasoningContent(
+          const messages = injectReasoningContent(
             record.messages as Array<Record<string, unknown>>,
             state.lastMessages,
           );
+          record.messages = messages.map(message =>
+            message.role === 'system' && Array.isArray(message.content)
+              ? { ...message, content: message.content.map(block => contentText([block])).join('\n\n') }
+              : message);
           nextInit = { ...init, body: JSON.stringify(record) };
         }
       }
@@ -314,7 +319,7 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
           configuration: {
             baseURL: endpoint.sdkBaseURL,
             fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-              echoReasoningFetch(input, init, state, fetch),
+              deepSeekRequestFetch(input, init, state, fetch),
           },
         },
         state,

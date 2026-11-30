@@ -1,18 +1,8 @@
 import { Alert, Linking, Pressable, Text, View } from "react-native";
 import { ExternalLinkIcon } from "lucide-react-native";
 import { Icon } from "@/components/ui/icon";
-import type { Palette } from "../theme";
 import type { WebSource } from "@shudeng/core";
 import type { ChatTurn } from "./types";
-
-const searchLabels = {
-  disabled: "未启用联网搜索",
-  unsupported: "当前模型不支持内置联网搜索",
-  enabled: "联网搜索已启用",
-  searching: "正在搜索网页…",
-  complete: "已完成联网搜索",
-  failed: "联网搜索未完成",
-} as const;
 
 function webSourceURL(source: WebSource): URL | undefined {
   try {
@@ -38,29 +28,27 @@ export function AssistantWebSources({
   placed,
 }: {
   readonly turn: ChatTurn;
-  readonly palette?: Palette;
   readonly placed?: ReadonlySet<number>;
 }) {
   const sources = turn.webSources?.filter((_, index) => !placed?.has(index)) ?? [];
-  const status = turn.webSearchStatus;
-  if (
-    !sources.length &&
-    (!status || status.status === "disabled")
-  )
-    return null;
+  const search = turn.webSearchStatus;
+  let notice: string | undefined;
+  if (turn.status === "done" && search?.status === "failed") {
+    notice = search.message?.trim() || "本次联网搜索未完成。";
+  } else if (turn.status === "done" && search?.status === "complete" && !turn.webSources?.some(webSourceURL)) {
+    notice = search.message?.trim();
+  }
+  if (!sources.length && !notice) return null;
   return (
     <View testID={`question-web-sources-${turn.id}`} className="mt-2 gap-1">
+      {notice ? (
+        <Text testID={`question-web-notice-${turn.id}`} accessibilityLiveRegion="polite" className="text-muted-foreground text-xs leading-5">
+          {notice}
+        </Text>
+      ) : null}
       {sources.length ? (
         <Text className="text-muted-foreground mb-1 text-xs font-medium">
           {sources.every(source => source.kind === "search-result") ? "搜索到的网页" : "网页来源"}
-        </Text>
-      ) : null}
-      {status ? (
-        <Text
-          accessibilityLiveRegion="polite"
-          className="text-muted-foreground text-xs leading-5"
-        >
-          {status.message || searchLabels[status.status]}
         </Text>
       ) : null}
       {sources.map((source) => {

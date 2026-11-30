@@ -110,6 +110,7 @@ export type ThreadComponents = {
   MessageWrapper?: ComponentType<PropsWithChildren> | undefined;
   UserHeader?: ComponentType | undefined;
   AssistantFooter?: ComponentType | undefined;
+  AssistantActions?: ComponentType | undefined;
   AssistantText?: TextMessagePartComponent | undefined;
   ComposerBefore?: ComponentType | undefined;
   ComposerTools?: ComponentType | undefined;
@@ -903,7 +904,7 @@ const AssistantMessage: FC = () => {
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
   return (
-    <MessagePrimitive.Root className="aui-assistant-message-root">
+    <MessagePrimitive.Root className="aui-assistant-message-root bg-muted/70 rounded-2xl px-3 pt-3 pb-2">
       <View className="aui-assistant-message-content">
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
@@ -951,7 +952,7 @@ const AssistantMessage: FC = () => {
         <MessageError />
         {AssistantFooter && <AssistantFooter />}
       </View>
-      <View className="aui-assistant-message-footer min-h-11 flex-row items-center pt-1">
+      <View className="aui-assistant-message-footer flex-row items-center">
         <BranchPicker />
         <AssistantActionBar />
       </View>
@@ -959,38 +960,42 @@ const AssistantMessage: FC = () => {
   );
 };
 
-const AssistantActionBar: FC = () => (
-  <AuiIf
-    condition={(s) =>
-      !(s.message.role === "assistant" && s.message.status?.type === "running")
-    }
-  >
-    <View className="aui-assistant-action-bar-root -ms-1 flex-row gap-1">
-      <ActionBarPrimitive.Copy
-        copyToClipboard={copyToClipboard}
-        className={iconButtonClassName}
-        hitSlop={groupedIconButtonHitSlop}
-        accessibilityLabel="复制回答"
-      >
-        {({ isCopied }) => (
-          <Icon
-            as={isCopied ? CheckIcon : CopyIcon}
-            className="text-muted-foreground size-4"
-          />
-        )}
-      </ActionBarPrimitive.Copy>
-      <AuiIf condition={(s) => s.thread.capabilities.reload}>
-        <ActionBarPrimitive.Reload
+const AssistantActionBar: FC = () => {
+  const { AssistantActions } = useContext(ThreadComponentsContext);
+  return (
+    <AuiIf
+      condition={(s) =>
+        !(s.message.role === "assistant" && s.message.status?.type === "running")
+      }
+    >
+      <View className="aui-assistant-action-bar-root -ms-1 mt-1 flex-row items-center gap-1">
+        <ActionBarPrimitive.Copy
+          copyToClipboard={copyToClipboard}
           className={iconButtonClassName}
           hitSlop={groupedIconButtonHitSlop}
-          accessibilityLabel="重新回答"
+          accessibilityLabel="复制回答"
         >
-          <Icon as={RefreshCwIcon} className="text-muted-foreground size-4" />
-        </ActionBarPrimitive.Reload>
-      </AuiIf>
-    </View>
-  </AuiIf>
-);
+          {({ isCopied }) => (
+            <Icon
+              as={isCopied ? CheckIcon : CopyIcon}
+              className="text-muted-foreground size-4"
+            />
+          )}
+        </ActionBarPrimitive.Copy>
+        {AssistantActions && <AssistantActions />}
+        <AuiIf condition={(s) => s.thread.capabilities.reload}>
+          <ActionBarPrimitive.Reload
+            className={iconButtonClassName}
+            hitSlop={groupedIconButtonHitSlop}
+            accessibilityLabel="重新回答"
+          >
+            <Icon as={RefreshCwIcon} className="text-muted-foreground size-4" />
+          </ActionBarPrimitive.Reload>
+        </AuiIf>
+      </View>
+    </AuiIf>
+  );
+};
 
 const UserMessage: FC = () => {
   const { UserHeader } = useContext(ThreadComponentsContext);

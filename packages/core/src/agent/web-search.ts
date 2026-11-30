@@ -8,6 +8,7 @@ import type { AgentProvider } from './providers.js';
 const DEEPSEEK_WEB_SEARCH_TOOL = 'deepseek_web_search';
 const DEEPSEEK_READ_URL_TOOL = 'deepseek_read_url';
 export const READ_WEB_LINKS_TOOL = 'read_web_links';
+export const SEARCH_CURRENT_WEB_TOOL = 'search_current_web';
 const LINK_PATTERN = /https?:\/\/[^\s<>"'`()[\]{}，。；！？、]+/gi;
 
 function trailingProsePunctuation(link: string, offset: number, question: string): string {
@@ -111,7 +112,9 @@ export class ProviderWebSearch {
     }
     if (tools.length) {
       return '本轮已启用服务商内置联网搜索。读者询问能否联网时，明确回答可以；不要回答没有可用的联网搜索工具。' +
-        '需要网页事实、时效信息或用户明确要求联网时，实际使用搜索工具核实；普通书籍解释无需强行搜索。';
+        (this.policy.provider === 'deepseek' ? `需要核实新的网页事实时，调用客户端工具 ${SEARCH_CURRENT_WEB_TOOL}，尤其是读者问今天发生了什么或近期新闻时。` :
+          '需要网页事实、时效信息或用户明确要求联网时，先实际使用搜索工具核实再作答。') +
+        '用设备本地日期确定时间范围。只问日期或普通书籍解释时无需搜索。';
     }
     const historyGuidance = '当前轮的联网状态仅描述当前请求。读者追问以前是否联网或引用了哪个网页时，以历史中「书灯保存的该次联网记录」为准。该记录由书灯根据服务商结果保存，可以复述当时的出处和网址。历史出处不登记为本轮新引用。';
     if (this.state.status === 'unsupported') {

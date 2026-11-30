@@ -50,6 +50,31 @@ function deepSeekSSE(parts: Array<Record<string, unknown>>, finishReason: string
 }
 
 describe('DeepSeek provider 适配', () => {
+  it('sends both the device date and the web tool for a colloquial current news question', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const answer = deepSeekSSE([{ role: 'assistant', content: '{"answer":"示例回答","citations":[]}' }], 'stop');
+    const model = createChatModel({
+      provider: 'deepseek', model: 'deepseek-flash', apiKey: 'synthetic', webSearch: { enabled: true },
+      fetch: async (_input, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response(answer, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const question = '今天是几号啊 发生了啥事情啊';
+    const now = new Date();
+    const session = runBookAgent({ model, source: fixtureSource(), book, question });
+    await collect(session);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.tools).toContainEqual({ type: 'deepseek_web_search' });
+    const messages = requests[0]?.messages as Array<{ role: string; content: unknown }>;
+    expect(messages.at(-1)).toMatchObject({ role: 'user', content: question });
+    const system = messages.find(message => message.role === 'system')?.content;
+    expect(typeof system).toBe('string');
+    expect(system).toContain(`设备本地日期：${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`);
+    expect(system).toContain('今天发生了什么');
+    expect(system).toContain('本轮已启用服务商内置联网搜索');
+  });
+
   it('thinking 参数：默认开启并带 reasoning_effort', () => {
     expect(deepSeekThinkingParams(true, 'high')).toEqual({
       thinking: { type: 'enabled' },
@@ -199,9 +224,10 @@ describe('DeepSeek provider 适配', () => {
   });
 
   it.each([
-    ['核对这份文档 https://example.com/tools', 'deepseek_read_url'],
-    ['联网查证最新的工具名', 'deepseek_web_search'],
-  ])('keeps the correct DeepSeek web tool available after reading the book: %s', async (request, type) => {
+    ['核对这份文档 https://example.com/tools', 'deepseek_read_url', 'read_web_links'],
+    ['联网查证最新的工具名', 'deepseek_web_search', null],
+    ['查查今天有什么新消息', 'deepseek_web_search', 'search_current_web'],
+  ] as const)('keeps the correct DeepSeek web tool available after reading the book: %s', async (request, type, clientTool) => {
     const url = 'https://example.com/tools';
     const requests: Record<string, unknown>[] = [];
     const page = { url, title: '工具文档' };
@@ -214,16 +240,16 @@ describe('DeepSeek provider 适配', () => {
     ] });
     const nativeWebResponse = deepSeekSSE([
       { role: 'assistant' }, { server_tool_event: { type: 'call_started', step: 0, call } },
-      { content: readingLink ? '网页原文：工具文档' : finalAnswer },
+      { content: clientTool ? '网页原文：工具文档' : finalAnswer },
     ], 'stop', { server_tool_calls: [{ index: 0, calls: [call] }] });
     const responses = [
       deepSeekSSE([{ role: 'assistant', reasoning_content: '先读书' },
         { tool_calls: [{ index: 0, id: 'book-call', type: 'function', function: { name: 'search_book', arguments: '{"query":"灯"}' } }] }], 'tool_calls'),
-      ...(readingLink ? [deepSeekSSE([{ role: 'assistant', reasoning_content: '用网页读取工具' },
+      ...(clientTool ? [deepSeekSSE([{ role: 'assistant', reasoning_content: '查证网页' },
         { tool_calls: ['web-call', 'duplicate-web-call'].map((id, index) => ({ index, id, type: 'function',
-          function: { name: 'read_web_links', arguments: '{}' } })) }], 'tool_calls')] : []),
+          function: { name: clientTool, arguments: readingLink ? '{}' : '{"query":"DeepSeek 今天发布了什么新消息"}' } })) }], 'tool_calls')] : []),
       nativeWebResponse,
-      ...(readingLink ? [deepSeekSSE([{ role: 'assistant', content: finalAnswer }], 'stop')] : []),
+      ...(clientTool ? [deepSeekSSE([{ role: 'assistant', content: finalAnswer }], 'stop')] : []),
     ];
     const model = createChatModel({ provider: 'deepseek', model: 'deepseek-flash', apiKey: 'synthetic', webSearch: { enabled: true },
       fetch: async (_input, init) => {
@@ -236,19 +262,25 @@ describe('DeepSeek provider 适配', () => {
     const session = runBookAgent({ model, source: fixtureSource(), book, question: '先查书里的灯，再' + request });
     const events = await collect(session);
     expect(events.filter(event => event.type === 'failed')).toEqual([]);
-    expect(requests).toHaveLength(readingLink ? 4 : 2);
+    expect(requests).toHaveLength(clientTool ? 4 : 2);
     for (const body of requests.slice(0, 2)) {
       const tools = body.tools as Record<string, unknown>[];
       expect(tools.filter(item => String(item.type).startsWith('deepseek_'))).toEqual([{ type }]);
       expect(tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'search_book' }) }));
-      if (readingLink) expect(tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'read_web_links' }) }));
+      if (clientTool) expect(tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: clientTool }) }));
       expect(body.thinking).toEqual({ type: 'enabled' });
     }
     expect(requests[1]?.messages).toContainEqual(expect.objectContaining({ role: 'tool', content: expect.stringContaining('[E1]') }));
-    if (readingLink) {
+    if (clientTool) {
       expect(requests[2]?.tools).toEqual([{ type }]);
       expect(requests[2]?.messages).not.toContainEqual(expect.objectContaining({ role: 'tool' }));
+      expect(JSON.stringify(requests[2]?.messages)).not.toContain('灯把书页照亮');
+      if (!readingLink) {
+        expect(requests[2]?.messages).toContainEqual(expect.objectContaining({ role: 'user', content: expect.stringContaining('DeepSeek 今天发布了什么新消息') }));
+        expect(JSON.stringify(requests[2]?.messages)).not.toContain('先查书里的灯');
+      }
       expect(requests[3]?.tools).not.toContainEqual({ type });
+      expect(requests[3]?.tools).not.toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: clientTool }) }));
       for (const id of ['web-call', 'duplicate-web-call']) {
         expect(requests[3]?.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: id, content: expect.stringContaining('网页原文：工具文档') }));
       }

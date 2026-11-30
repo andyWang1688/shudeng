@@ -2,18 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { Text, View } from 'react-native';
 import { AssistantRuntimeProvider, MessageNotSentError, useExternalStoreRuntime, type ThreadMessage } from '@assistant-ui/react-native';
 import { Thread, ThreadComposer, type ThreadComponents } from '@/components/assistant-ui/elements/thread.aui';
-import type { CitationTarget, QuestionPresentation } from '../reader-question/session';
+import type { CitationTarget, QuestionPresentation, ReferenceResult } from '../reader-question/session';
 import type { Palette } from '../theme';
 import type { useBookChat } from './useBookChat';
 import type { ChatTurn } from './types';
 import { bookTurnToAssistantMessage, submittedQuestion } from './assistantRuntimeAdapter';
 import { useChatListScroll } from './useChatListScroll';
 import { AssistantSheetLayoutProvider, AssistantSheetThreadFrame, renderSheetScrollComponent, SheetComposerInput, SheetWelcome } from './AssistantSheetAdapter';
-import { ReaderAssistantContext, ReaderAssistantFooter, ReaderAssistantText, ReaderComposerContext, ReaderComposerTools, ReaderMessageWrapper, ReaderUserSelection } from './ReaderAssistantParts';
+import { ReaderAssistantActions, ReaderAssistantContext, ReaderAssistantFooter, ReaderAssistantText, ReaderComposerContext, ReaderComposerTools, ReaderMessageWrapper, ReaderUserSelection } from './ReaderAssistantParts';
 
 const bookAdditions: ThreadComponents = {
   MessageWrapper: ReaderMessageWrapper, UserHeader: ReaderUserSelection,
   AssistantFooter: ReaderAssistantFooter, AssistantText: ReaderAssistantText, ComposerBefore: ReaderComposerContext, ComposerTools: ReaderComposerTools,
+  AssistantActions: ReaderAssistantActions,
   ComposerInput: SheetComposerInput,
   Welcome: SheetWelcome,
 };
@@ -25,7 +26,7 @@ export type ReaderAssistantContainer = { readonly content: ReactNode; readonly c
 /** Official native registry Thread, with book-only sources and selection slots. */
 export function ReaderAssistantThread({ chat, presentation, onOpenSettings, onOpenCitation, renderContainer }: {
   readonly chat: ReturnType<typeof useBookChat>; readonly palette: Palette; readonly presentation: QuestionPresentation;
-  readonly onOpenSettings: () => void; readonly onOpenCitation: (target: CitationTarget) => void;
+  readonly onOpenSettings: () => void; readonly onOpenCitation: (target: CitationTarget) => Promise<ReferenceResult>;
   readonly renderContainer: (parts: ReaderAssistantContainer) => ReactNode;
 }) {
   const [contextExpanded, setContextExpanded] = useState(false);

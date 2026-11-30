@@ -412,6 +412,26 @@ describe('reading Agent official infrastructure', () => {
     expect(events.some(event => event.type === 'completed')).toBe(false);
   });
 
+  it('can fall back to book evidence if the next request rejects search after the model only reasoned and read the book', async () => {
+    const scripted = createScriptedModel([
+      { chunks: [{ reasoning: '先查书。', toolCalls: [{ id: 'read', name: 'search_book', args: { query: '灯' } }] }] },
+      { chunks: [{ text: JSON.stringify({ answer: '灯照亮纸上的文字。', citations: [{ id: 'E1', quote: '灯照亮纸上的文字。' }] }) }] },
+    ]);
+    const model = scripted.langChainModel as ScriptedChatModel;
+    const generate = model._generate.bind(model);
+    let calls = 0;
+    model._generate = async (...args: Parameters<typeof generate>) => {
+      if (++calls === 2) throw Object.assign(new Error('web_search is not supported by this model'), { status: 400 });
+      return generate(...args);
+    };
+    const session = runBookAgent({ model: { ...scripted, webSearch: resolveWebSearchPolicy('openai', undefined, { enabled: true }) },
+      source: source(), book, question: '先查书，再联网补充' });
+    await collect(session);
+    expect(calls).toBe(3);
+    expect(await session.result).toMatchObject({ answer: '灯照亮纸上的文字。', citations: [expect.objectContaining({ id: 'E1' })],
+      webSearch: { status: 'failed' } });
+  });
+
   it('uses Anthropic server search and preserves actual tool-result and citation sources', async () => {
     const requests: Record<string, unknown>[] = [];
     const model = createChatModel({ provider: 'anthropic', model: 'claude-test', apiKey: 'test', webSearch: { enabled: true, maxUses: 2 },

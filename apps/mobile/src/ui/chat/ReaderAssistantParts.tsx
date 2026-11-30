@@ -250,7 +250,7 @@ export function ReaderComposerTools() {
   );
 }
 
-function openBookCitation({ chat, presentation, scroll }: ReaderAssistantContextValue, turn: ChatTurn, index: number) {
+function openBookCitation({ chat, scroll }: ReaderAssistantContextValue, turn: ChatTurn, index: number) {
     const citation = turn.citations[index];
     if (!citation) return;
     if (!chat.sourceAvailable) {
@@ -278,16 +278,12 @@ function openBookCitation({ chat, presentation, scroll }: ReaderAssistantContext
       Alert.alert("无法定位原文", citation.quote);
       return;
     }
-    presentation.update(
-      { referenceFocus: turn.id + ':' + citation.id, restoreReferenceFocus: false },
-      false,
-    );
-    scroll.openCitation({
+    void scroll.openCitation({
       locator: target,
       quote: citation.quote,
       ordinal: index + 1,
       id: citation.id,
-    } satisfies CitationTarget);
+    } satisfies CitationTarget, turn.id + ':' + citation.id);
 }
 
 function useAssistantCitationPresentation() {
@@ -324,15 +320,13 @@ export function ReaderAssistantText(props: TextMessagePartProps) {
 /** Older references with no reliable placement stay available here. */
 export function ReaderAssistantFooter() {
   const { reader, turn, sources } = useAssistantCitationPresentation();
-  const { chat, presentation, scroll } = reader;
-  const router = useRouter();
+  const { chat, scroll } = reader;
   if (!turn || !sources) return null;
   const id = turn.id;
   const recoverable =
     turn.status === "error" ||
     turn.status === "cancelled" ||
     turn.status === "interrupted";
-  const materials = questionMaterials(turn);
   return (
     <View className="gap-2">
       {turn.warnings.length ? (
@@ -400,30 +394,36 @@ export function ReaderAssistantFooter() {
           </Text>
         </Pressable>
       ) : null}
-      {turn.status !== "streaming" && materials?.values.length ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="查看本次实际发送材料"
-          testID={`question-more-${id}`}
-          className={iconButtonClassName}
-          hitSlop={groupedIconButtonHitSlop}
-          onPress={() =>
-            router.push({
-              pathname: "/book-chat/materials",
-              params: {
-                conversationId: presentation.conversationId,
-                turnId: id,
-                ...presentation.appearanceParams(),
-              },
-            })
-          }
-        >
-          <Icon
-            as={MoreHorizontalIcon}
-            className="text-muted-foreground size-4"
-          />
-        </Pressable>
-      ) : null}
     </View>
+  );
+}
+
+export function ReaderAssistantActions() {
+  const id = useAuiState((s) => s.message.id);
+  const { chat, presentation } = useReaderAssistant();
+  const router = useRouter();
+  const turn = chat.turns.find((item) => item.id === id);
+  if (!turn || turn.status === "streaming" || !questionMaterials(turn)?.values.length)
+    return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="查看本次实际发送材料"
+      testID={`question-more-${id}`}
+      className={iconButtonClassName}
+      hitSlop={groupedIconButtonHitSlop}
+      onPress={() =>
+        router.push({
+          pathname: "/book-chat/materials",
+          params: {
+            conversationId: presentation.conversationId,
+            turnId: id,
+            ...presentation.appearanceParams(),
+          },
+        })
+      }
+    >
+      <Icon as={MoreHorizontalIcon} className="text-muted-foreground size-4" />
+    </Pressable>
   );
 }
