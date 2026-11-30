@@ -118,6 +118,53 @@ test("PDF inline citation/return deduplicates and keeps origin/state while follo
   }
 });
 
+test("rapid taps on different citations retain the first target and its scroll anchor", async () => {
+  const h = createRuntime({
+    useNativeScrollHook: true,
+    initialTurn: { citations: [
+      { id: "E1", quote: "第一处", chapter: "第一页引用", locator: JSON.stringify({ type: "pdf", page: 50 }) },
+      { id: "E2", quote: "第二处", chapter: "第二页引用", locator: JSON.stringify({ type: "pdf", page: 60 }) },
+    ] },
+  });
+  try {
+    await h.mount();
+    await h.ask();
+    const original = h.presentation;
+    const routeKey = h.stack.routes.at(-1).key;
+    await h.transition(routeKey);
+    const thread = h.find("RegistryThread").props;
+    const pendingMeasurements = [];
+    thread.hostViewportRef.current = { measureInWindow: callback => pendingMeasurements.push(callback) };
+    h.find("View", record => record.props.collapsable === false && typeof record.props.ref === "function")
+      .props.ref({ measureInWindow: callback => callback(0, 68, 320, 100) });
+    thread.listProps.onViewableItemsChanged({ viewableItems: [{ item: { id: "answer-1" } }] });
+    await act(() => thread.listProps.onScroll({ nativeEvent: { contentOffset: { y: 238 } } }));
+
+    await act(() => {
+      h.find("Pressable", record => record.props.accessibilityLabel === "查看原文：第一页引用").props.onPress();
+      h.find("Pressable", record => record.props.accessibilityLabel === "查看原文：第二页引用").props.onPress();
+      thread.listProps.onMomentumScrollEnd();
+    });
+    const measurements = pendingMeasurements.splice(0);
+    await act(() => { for (const complete of measurements) complete(0, 90, 320, 300); });
+    await h.transition(routeKey, true);
+    assert.deepEqual(h.navigated.map(command => command.locator.page), [50]);
+    assert.equal(original.getSnapshot().referenceFocus, "answer-1:E1");
+    assert.deepEqual(original.getSnapshot().scroll, { offset: 238, anchorId: "answer-1", anchorOffset: -22 });
+    await h.returned();
+    assert.equal(h.presentation, original);
+    assert.equal(original.getSnapshot().referenceFocus, "answer-1:E1");
+    const returnKey = h.stack.routes.at(-1).key;
+    await h.transition(returnKey);
+    await act(() => h.find("Pressable", record => record.props.accessibilityLabel === "查看原文：第二页引用").props.onPress());
+    await h.transition(returnKey, true);
+    assert.deepEqual(h.navigated.map(command => command.locator.page), [50, 60]);
+    assert.equal(original.getSnapshot().referenceFocus, "answer-1:E2");
+  } finally {
+    await h.close();
+  }
+});
+
 test("EPUB keeps its dark reader policy and origin contract while new selection starts a new presentation", async () => {
   const h = createRuntime({ format: "epub" });
   try {
@@ -269,10 +316,39 @@ test("the history retry button follows question readiness", async () => {
   }
 });
 
+test("web results distinguish actionable failures from routine status on completed answers", async () => {
+  const cases = [
+    { webSearchStatus: { status: "failed", message: "网页查证请求在传输途中中断。" }, notice: "网页查证请求在传输途中中断。" },
+    { webSearchStatus: { status: "failed" }, notice: "本次联网搜索未完成。" },
+    { webSearchStatus: { status: "complete", message: "服务商未返回可查看的网页链接。" }, notice: "服务商未返回可查看的网页链接。" },
+    { webSearchStatus: { status: "complete" } },
+    { webSearchStatus: { status: "enabled", message: "已启用联网，本次未使用。" } },
+    { status: "cancelled", webSearchStatus: { status: "failed", message: "联网搜索已停止。" } },
+    { status: "error", webSearchStatus: { status: "failed", message: "本次 AI 请求未完成。" } },
+    { text: "结论已有网页来源。", webSearchStatus: { status: "complete", message: "曾无可用网页。" }, webSources: [
+      { id: "W1", url: "https://example.org/article", title: "公开报道", provider: "deepseek", answerAnchor: "结论已有网页来源。" },
+    ] },
+  ];
+  for (const { notice, ...initialTurn } of cases) {
+    const h = createRuntime({ initialTurn });
+    try {
+      await h.mount();
+      await h.openHistory("saved-conversation");
+      const webNotice = h.all().find(record => record.props.testID === "question-web-notice-answer-1");
+      assert.equal(webNotice?.props.children, notice, JSON.stringify(initialTurn));
+      if (initialTurn.webSources) {
+        h.find("Text", record => record.props.accessibilityLabel === "打开网页来源 公开报道");
+      }
+    } finally {
+      await h.close();
+    }
+  }
+});
+
 for (const format of ["pdf", "epub"])
   test(
     format +
-      " actual ReaderAssistantFooter button passes its policy to an already-open materials page",
+      " actual ReaderAssistantActions button passes its policy to an already-open materials page",
     async () => {
       const h = createRuntime({ format });
       try {

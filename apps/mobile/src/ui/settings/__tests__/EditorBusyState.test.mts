@@ -109,6 +109,10 @@ test("AI checks require consent before sending an explicitly entered key to a ch
     await flush();
     assert.equal(h.checks.length, accepted ? 1 : 0);
     assert.equal(h.keyReads.length, 0);
+    if (!accepted) {
+      assert.equal(serviceForm(h.render()).props.testing, false);
+      assert.equal(serviceForm(h.render()).props.status, "检查已取消。");
+    }
     if (accepted) {
       assert.equal(h.checks[0][0].apiKey, "explicit-test-key");
       h.check.resolve({ message: "连接成功" });

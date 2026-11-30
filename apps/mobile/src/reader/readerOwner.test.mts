@@ -46,7 +46,7 @@ async function mount(io: Record<string, any> = {}, initialAnnotations: any[] = [
   readonly now: () => number;
   readonly setTimeout: typeof setTimeout;
   readonly clearTimeout: typeof clearTimeout;
-}) {
+}, initialLocation?: string) {
   const {
     installDOM,
   } = require("../platform/library/__tests__/annotation-react-dom-host.cjs");
@@ -110,6 +110,7 @@ async function mount(io: Record<string, any> = {}, initialAnnotations: any[] = [
   const useReaderState = module.exports.useReaderState;
   let options = {
     bookId: "book-a",
+    initialLocation,
     initialAnnotations,
     onAnnotationsChanged: (rows: any[]) => published.push(["a", rows]),
   };
@@ -139,6 +140,7 @@ async function mount(io: Record<string, any> = {}, initialAnnotations: any[] = [
     async switchBook() {
       options = {
         bookId: "book-b",
+        initialLocation: undefined,
         initialAnnotations: [b],
         onAnnotationsChanged: (rows) => published.push(["b", rows]),
       };
@@ -390,7 +392,7 @@ test("an EPUB retry uses the last confirmed position and restores citation highl
     });
     await h.act(() => h.state.retryReader());
     assert.equal(h.state.readerReady, false);
-    assert.equal(h.state.retryLocation, locator.cfi);
+    assert.equal(h.state.openingLocation, locator.cfi);
     assert.equal(h.state.retryCitationLocation, citationLocation);
     await h.act(() => {
       h.state.onReaderEvent({ type: "progress", percent: 0.7, locator });
@@ -402,7 +404,7 @@ test("an EPUB retry uses the last confirmed position and restores citation highl
     assert.equal(writes.at(-1)[1].percent, 0.7);
     assert.equal(writes.at(-1)[1].chapter, locator.chapter);
     await h.act(() => h.state.onReaderEvent({ type: "progress", percent: 0.9, locator: { ...locator, cfi: "epubcfi(/6/9!/4/2)" } }));
-    assert.equal(h.state.retryLocation, locator.cfi, "scrolling does not change a mounted reader's opening position");
+    assert.equal(h.state.openingLocation, locator.cfi, "scrolling does not change a mounted reader's opening position");
 
     let command: any;
     h.state.readerRef.current.navigate = (value: any) => { command = value; };
@@ -418,25 +420,25 @@ test("an EPUB retry uses the last confirmed position and restores citation highl
 
 test("an EPUB retry falls back to the entry location when the confirmed CFI is unavailable", async () => {
   const writes: string[] = [];
-  const h = await mount({ saveBookProgress: async (_bookId: string, progress: any) => writes.push(progress.locator.cfi) }, []);
   const previous = "epubcfi(/6/8!/4/6/1:10)";
   const entry = "epubcfi(/6/2!/4/2)";
+  const h = await mount({ saveBookProgress: async (_bookId: string, progress: any) => writes.push(progress.locator.cfi) }, [], undefined, entry);
   const progressAt = (cfi: string) => ({ type: "progress", percent: 0.7, locator: { type: "epub", cfi } });
   try {
     h.state.readerRef.current = { requestContents() {} };
     await h.act(() => h.state.retryReader());
-    assert.equal(h.state.retryLocation, undefined);
+    assert.equal(h.state.openingLocation, entry);
     await h.act(() => {
       h.state.onReaderEvent(progressAt(previous));
       h.state.onReaderEvent({ type: "ready" });
     });
     await h.act(() => h.state.flushProgress());
     await h.act(() => h.state.retryReader());
-    assert.equal(h.state.retryLocation, previous);
+    assert.equal(h.state.openingLocation, previous);
     await h.act(() => h.state.onReaderEvent({ type: "error", message: "未找到这个位置" }));
     assert.equal(h.state.readerError, "未找到这个位置");
     await h.act(() => h.state.retryReader());
-    assert.equal(h.state.retryLocation, undefined, "a failed opening must not retry the same CFI indefinitely");
+    assert.equal(h.state.openingLocation, entry, "a failed opening must try the original entry if it differs");
     await h.act(() => {
       h.state.onReaderEvent(progressAt(entry));
       h.state.onReaderEvent({ type: "ready" });
@@ -449,6 +451,34 @@ test("an EPUB retry falls back to the entry location when the confirmed CFI is u
     await h.act(() => h.state.onReaderEvent(progressAt(newPosition)));
     await h.act(() => h.state.flushProgress());
     assert.equal(writes.at(-1), newPosition, "moving from the fallback resumes saving");
+  } finally { await h.unmount(); }
+});
+
+test("an EPUB retry can omit an invalid saved opening CFI without erasing it", async () => {
+  const saved = "epubcfi(/6/8!/4/6/1:10)";
+  const beginning = "epubcfi(/6/2!/4/2)";
+  const moved = "epubcfi(/6/2!/4/4)";
+  const writes: string[] = [];
+  const h = await mount({ saveBookProgress: async (_bookId: string, progress: any) => writes.push(progress.locator.cfi) }, [], undefined, saved);
+  const fail = () => h.state.onReaderEvent({ type: "error", message: "未找到这个位置" });
+  const progressAt = (cfi: string) => h.state.onReaderEvent({ type: "progress", percent: 0.1, locator: { type: "epub", cfi } });
+  try {
+    await h.act(fail);
+    await h.act(() => h.state.retryReader());
+    assert.equal(h.state.openingLocation, saved, "a transient failure may reuse the saved CFI once");
+    await h.act(fail);
+    await h.act(() => h.state.retryReader());
+    assert.equal(h.state.openingLocation, undefined, "a failed manual retry must skip the same saved CFI");
+    await h.act(() => {
+      progressAt(beginning);
+      h.state.onReaderEvent({ type: "ready" });
+      progressAt(beginning);
+    });
+    await h.act(async () => assert.equal(await h.state.flushProgress(), true));
+    assert.deepEqual(writes, [], "merely landing at the beginning does not erase the saved position");
+    await h.act(() => progressAt(moved));
+    await h.act(() => h.state.flushProgress());
+    assert.equal(writes.at(-1), moved);
   } finally { await h.unmount(); }
 });
 

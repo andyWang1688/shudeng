@@ -19,7 +19,7 @@ const text = value => Array.isArray(value) ? value.map(text).join('') : typeof v
 
 /** Real React reconciler, assistant-ui runtime, ReaderAssistantThread/Parts and routes.
  * Only the native/registry views, scroll geometry, persistence and model are ports. */
-function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sourceAvailable = true, canRetryAnswer = sourceAvailable, initialTurn } = {}) {
+function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sourceAvailable = true, canRetryAnswer = sourceAvailable, initialTurn, useNativeScrollHook = false } = {}) {
   const records = new Map(), cache = new Map(), subscribers = new Set(), chatSubscribers = new Set();
   const pushes = [], navigated = [], loads = [], storage = [], chatInputs = [], alerts = [], sent = [];
   let sequence = 0, question, registry, appearance, transition, flushes = 0;
@@ -82,7 +82,8 @@ function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sou
         React.createElement(components.MessageWrapper, null,
           message.role === 'user' ? React.createElement(components.UserHeader) : React.createElement(React.Fragment, null,
             React.createElement(components.AssistantText, { text: message.content.find(part => part.type === 'text')?.text ?? '' }),
-            React.createElement(components.AssistantFooter))))));
+            React.createElement(components.AssistantFooter),
+            React.createElement(components.AssistantActions))))));
   }
   function ComposerInput() {
     const client = aui.useAui();
@@ -104,10 +105,13 @@ function createRuntime({ format = 'pdf', params, initialRoute = 'book-chat', sou
     AssistantSheetLayoutProvider: React.Fragment, AssistantSheetThreadFrame: React.Fragment,
     renderSheetScrollComponent: () => null, SheetComposerInput: ComposerInput, SheetWelcome: () => null,
   };
-  stubs['./useChatListScroll'] = { useChatListScroll: (_presentation, onOpenCitation) => {
+  if (!useNativeScrollHook) stubs['./useChatListScroll'] = { useChatListScroll: (presentation, onOpenCitation) => {
     const rows = React.useRef(new Map()), list = React.useRef(null), viewport = React.useRef(null);
-    return React.useMemo(() => ({ rows, list, viewport, openCitation: onOpenCitation, update() {}, restore() {}, registerCitation() {},
-      beginDrag() {}, endDrag() {}, onScroll() {}, onViewableItemsChanged() {}, onContentSizeChange() {} }), [onOpenCitation]);
+    return React.useMemo(() => ({ rows, list, viewport, openCitation(target, referenceFocus) {
+      presentation.update({ referenceFocus, restoreReferenceFocus: false }, false);
+      return onOpenCitation(target);
+    }, update() {}, restore() {}, registerCitation() {},
+      beginDrag() {}, endDrag() {}, onScroll() {}, onViewableItemsChanged() {}, onContentSizeChange() {} }), [onOpenCitation, presentation]);
   } };
   const original = relative => path.join(mobileRoot, relative);
   function load(file) {

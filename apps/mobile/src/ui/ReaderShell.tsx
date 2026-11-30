@@ -44,6 +44,7 @@ type ReaderShellProps = {
 export function ReaderShell(props: ReaderShellProps) {
   const reader = useReaderState({
     bookId: props.bookId,
+    initialLocation: props.initialLocation,
     ...(props.initialAnnotations === undefined
       ? {}
       : { initialAnnotations: props.initialAnnotations }),
@@ -229,7 +230,7 @@ function ReaderContent({
             key={bookId + "-" + reader.readerReload}
             ref={reader.readerRef}
             bookId={bookId}
-            initialLocation={reader.retryLocation ?? initialLocation}
+            initialLocation={reader.openingLocation}
             initialCitationLocation={reader.retryCitationLocation}
             openOverride={openOverride}
             initialAnnotations={reader.seedAnnotations}

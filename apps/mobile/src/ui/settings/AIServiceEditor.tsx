@@ -235,7 +235,10 @@ export function AIServiceEditor({
       const fields = readFields();
       const value = draft(fields);
       const { key, changedEndpoint } = checkKey(value, fields.key);
-      if (changedEndpoint && !(await confirmAISending(value, "同意并检查连接"))) return;
+      if (changedEndpoint && !(await confirmAISending(value, "同意并检查连接"))) {
+        if (active()) setStatus("检查已取消。");
+        return;
+      }
       if (!active() || request.signal.aborted) return;
       const saved =
         !key && service ? await loadAIServiceForTest(service.id, value) : null;

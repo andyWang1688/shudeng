@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   aiConsentScope,
+  aiServiceEndpoint,
+  changedAIEndpointKeyMessage,
   validateServiceDraft,
 } from "../../../platform/settings/aiCatalog.ts";
 import { parseContextWindowTokens } from "../../../../../../packages/core/src/agent/context-window.ts";
@@ -131,6 +133,8 @@ test("service search is an unsaved choice and only offered for supported service
       "./AIServiceDraft": { AI_PRESETS: {}, useAIServiceDraft: () => draft },
       "../../platform/settings/aiCatalog": {
         aiConsentScope,
+        aiServiceEndpoint,
+        changedAIEndpointKeyMessage,
         validateServiceDraft,
       },
       "../../platform/aiConfig": {

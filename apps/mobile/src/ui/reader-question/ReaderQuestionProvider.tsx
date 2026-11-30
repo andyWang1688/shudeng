@@ -239,14 +239,14 @@ export function useQuestionPresentation(input: QuestionLaunch & Readonly<{ prese
   return presentation;
 }
 
-export function useOpenQuestionCitation(presentation: QuestionPresentation): (target: CitationTarget) => void {
+export function useOpenQuestionCitation(presentation: QuestionPresentation): (target: CitationTarget) => Promise<ReferenceResult> {
   const registry = useReaderQuestionRegistry();
   const state = readerQuestionStackFromRoot(useRootNavigationState());
   const [questionRouteKey] = useState(() => state?.routes[state.index]?.key ?? '');
-  return useCallback((target: CitationTarget) => {
-    void registry.openReference(presentation, questionRouteKey, target).then(result => {
-      if (result.status === 'failed') Alert.alert('无法定位原文', result.message);
-    });
+  return useCallback(async (target: CitationTarget) => {
+    const result = await registry.openReference(presentation, questionRouteKey, target);
+    if (result.status === 'failed') Alert.alert('无法定位原文', result.message);
+    return result;
   }, [presentation, questionRouteKey, registry]);
 }
 
