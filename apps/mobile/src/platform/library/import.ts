@@ -14,7 +14,7 @@ import {
 import { detectBookFormat, engineFormatOf, formatOf, formatProgressLabel } from './pure';
 import { ensureProgressTable, loadAllBookProgress } from './progress';
 import { cancelConversationRun, listConversationIdsForBook, markConversationsDeleted } from './conversations';
-import { deleteBookRecords, lockBookFileOperation, markBookFileReplacing, recoverBookFileIntent, recoverBookFileOperations, removeBookIndexRecords, saveBookFileIntent, type BookFileIntent } from './bookFileOperations';
+import { deleteBookRecords, lockBookFileOperation, markBookFileReplacing, preserveConflictingBookFile, recoverBookFileIntent, recoverBookFileOperations, removeBookIndexRecords, saveBookFileIntent, type BookFileIntent } from './bookFileOperations';
 import { loadBookCover } from './bookCovers';
 import type { ImportBookResult, ShelfBookRecord } from './types';
 import { pdfImportConfirmation, type PdfImportInfo } from './pdfImport';
@@ -32,7 +32,7 @@ export interface ImportBookOptions extends BookIndexOptions {
 
 export async function loadShelfBooks(options: ShelfLoadOptions = {}): Promise<readonly ShelfBookRecord[]> {
   const layer = await ensureProgressTable();
-  await recoverBookFileOperations();
+  const pending = await recoverBookFileOperations();
   const [rows, removedRows, progress] = await Promise.all([
     layer.store.listBooks(),
     layer.driver.all<{ id: string }>('SELECT id FROM books WHERE removed_at IS NOT NULL'),
@@ -47,7 +47,7 @@ export async function loadShelfBooks(options: ShelfLoadOptions = {}): Promise<re
     const item = progress.get(row.id) ?? null;
     const percent = item ? Math.floor(item.percent * 100) : null;
     const page = item?.page ?? null;
-    const coverUri = await loadBookCover(row).catch(() => undefined);
+    const coverUri = pending.get(row.id)?.conflict ? undefined : await loadBookCover(row).catch(() => undefined);
     records.push({
       id: row.id,
       title: row.title,
@@ -63,7 +63,7 @@ export async function loadShelfBooks(options: ShelfLoadOptions = {}): Promise<re
       progressUpdatedAt: item?.updatedAt ?? null,
     });
   }
-  void resumeAvailableBookIndexes(rows).catch(error => console.warn('书内文字恢复失败', error));
+  void resumeAvailableBookIndexes(rows.filter(row => !pending.get(row.id)?.conflict)).catch(error => console.warn('书内文字恢复失败', error));
   return records;
 }
 
@@ -88,10 +88,12 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
   if (pending) return pending;
   const operation = (async (): Promise<ImportBookResult> => {
     const layer = await ensureProgressTable();
-    const missing = await recoverBookFileOperations();
+    const recovery = await recoverBookFileOperations();
     const existing = (await layer.store.listBooks()).find((book) => book.sourceHash.toLowerCase() === digest);
-    const interrupted = existing ? missing.get(existing.id) : missing.get(digest) ??
-      [...missing.values()].find(intent => intent.book.sourceHash.toLowerCase() === digest);
+    const pendingImport = existing ? recovery.get(existing.id) : recovery.get(digest) ??
+      [...recovery.values()].find(item => item.intent.book.sourceHash.toLowerCase() === digest);
+    const interrupted = pendingImport?.intent;
+    const repairingConflict = Boolean(pendingImport?.conflict);
     const engineFormat = engineFormatOf(format);
     if (interrupted && (interrupted.book.sourceHash.toLowerCase() !== digest || interrupted.book.format !== engineFormat))
       throw new Error('所选文件与待恢复书籍不一致，请重新选择原文件');
@@ -111,8 +113,13 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
     };
     try {
       assertNotAborted(options.signal);
-      if (recoveryFilesReappeared(interrupted)) throw new Error('书籍恢复状态已变化，请重新导入');
-      duplicate = Boolean(existing && target.exists &&
+      if (repairingConflict) {
+        const [saved] = await layer.driver.all<{ payload_json: string }>('SELECT payload_json FROM book_file_operations WHERE id = ? AND kind = ?', [id, 'import']);
+        const intent = saved ? JSON.parse(saved.payload_json) as BookFileIntent : undefined;
+        if (intent?.phase !== 'ready' || intent.book?.sourceHash.toLowerCase() !== digest || intent.book.format !== engineFormat)
+          throw new Error('书籍恢复状态已变化，请重新导入');
+      } else if (recoveryFilesReappeared(interrupted)) throw new Error('书籍恢复状态已变化，请重新导入');
+      duplicate = Boolean(!repairingConflict && existing && target.exists &&
         (await target.digest('SHA-256').catch(() => '')).toLowerCase() === digest);
       assertNotAborted(options.signal);
     } catch (error) {
@@ -144,6 +151,11 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
       markBookFileReplacing(id);
       await cancelBookIndexing(id);
       assertNotAborted(options.signal);
+      if (repairingConflict && staging.exists) {
+        // Reopen the old recovery intent on cancellation, with its conflicting bytes preserved.
+        await preserveConflictingBookFile(new File(staging.uri), id, engineFormat);
+        assertNotAborted(options.signal);
+      }
       await saveBookFileIntent(id, intent);
       stagingSaved = true;
       if (staging.exists) staging.delete();
@@ -161,6 +173,10 @@ export async function importBookAsset(asset: DocumentPickerAsset, options: Impor
       const author = existing?.author ?? interrupted?.book.author ?? (format === 'PDF' ? null : content.author);
       const book = { id, title, author, format: engineFormat, sourceHash: digest };
       assertNotAborted(options.signal);
+      if (repairingConflict && target.exists) {
+        await preserveConflictingBookFile(new File(target.uri), id, engineFormat);
+        assertNotAborted(options.signal);
+      }
       intent = { ...intent, phase: 'ready', book, indexState: { status: 'building', detail: '已导入，可以阅读；正在准备书内文字' } };
       await saveBookFileIntent(id, intent);
       ready = true;
@@ -203,7 +219,9 @@ export async function importBookFromPicker(options: ImportBookOptions = {}): Pro
 /** Remove only the publication; keep positions, annotations, questions and citation snapshots. */
 export async function removeShelfBook(bookId: string): Promise<void> {
   const layer = await ensureProgressTable();
-  const missing = await recoverBookFileOperations();
+  const pending = await recoverBookFileOperations();
+  const interrupted = pending.get(bookId);
+  if (interrupted?.conflict) throw new Error(interrupted.conflict);
   const book = await layer.store.getBook(bookId);
   if (!book) throw new Error('书籍不存在或已删除');
   const file = new File(Paths.document, 'Books', book.id + '.' + book.format);
@@ -212,7 +230,7 @@ export async function removeShelfBook(bookId: string): Promise<void> {
   const unlock = lockBookFileOperation(bookId);
   let intentSaved = false;
   try {
-    if (recoveryFilesReappeared(missing.get(bookId))) throw new Error('书籍恢复状态已变化，请重试');
+    if (recoveryFilesReappeared(interrupted?.intent)) throw new Error('书籍恢复状态已变化，请重试');
     const conversations = await listConversationIdsForBook(bookId);
     for (const conversationId of conversations) cancelConversationRun(conversationId);
     await cancelBookIndexing(bookId);
@@ -236,7 +254,9 @@ export async function removeShelfBook(bookId: string): Promise<void> {
 export async function deleteShelfBook(bookId: string): Promise<void> {
   const layer = await ensureProgressTable();
   const pending = await layer.driver.all<{ id: string }>('SELECT id FROM book_file_operations WHERE id = ? AND kind = ?', [bookId, 'delete']);
-  const missing = await recoverBookFileOperations();
+  const recovery = await recoverBookFileOperations();
+  const interrupted = recovery.get(bookId);
+  if (interrupted?.conflict) throw new Error(interrupted.conflict);
   const book = await layer.store.getBook(bookId);
   if (!book && pending.length > 0) return;
   if (!book) throw new Error('书籍不存在或已删除');
@@ -248,7 +268,7 @@ export async function deleteShelfBook(bookId: string): Promise<void> {
   let committed = false;
   let rollbackDeleted = (): void => {};
   try {
-    if (recoveryFilesReappeared(missing.get(bookId))) throw new Error('书籍恢复状态已变化，请重试');
+    if (recoveryFilesReappeared(interrupted?.intent)) throw new Error('书籍恢复状态已变化，请重试');
     await cancelBookIndexing(bookId);
     const ids = await listConversationIdsForBook(bookId);
     rollbackDeleted = markConversationsDeleted(ids);

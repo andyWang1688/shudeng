@@ -56,6 +56,9 @@ vi.mock('../../ai/bookIndex', () => ({
   readBookContent: async () => {
     state.reads += 1;
     if (state.failure === 'parse') throw new Error('invalid publication');
+    if (state.failure === 'epub-archive') {
+      throw new Error('The operation couldn’t be completed. (ReadiumZIPFoundation.Archive.ArchiveError error 14.)');
+    }
     return { title: '真实书名', author: '作者', chapters: [{ ordinal: 1, title: '章节', text: '原文' }], ...(state.pdf.pageCount ? { pdf: state.pdf } : {}) };
   },
   startBookPreparation: (book: { id: string }) => {
@@ -77,6 +80,7 @@ vi.mock('../bookCovers', () => ({ loadBookCover: async () => undefined, saveBook
 
 import { importBookAsset, loadShelfBooks, removeShelfBook, deleteShelfBook } from '../import';
 import { recoverBookFileOperations, saveBookFileIntent } from '../bookFileOperations';
+import { importFailureNotice } from '../pdfImport';
 
 let driver: NodeSQLiteDriver;
 const asset = { uri: 'file:///picked/book.epub', name: 'filename.epub', mimeType: 'application/epub+zip' };
@@ -118,6 +122,15 @@ describe('book import and removal lifecycle', () => {
     expect([...state.files.keys()]).toEqual([asset.uri]);
     expect(await driver.all('SELECT * FROM rag_chunks')).toEqual([]);
     expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
+  });
+
+  it('guides readers to replace a damaged EPUB and leaves the shelf unchanged', async () => {
+    state.failure = 'epub-archive';
+    const cause = await importBookAsset(asset).catch((error: unknown) => error);
+    expect(cause).toBeInstanceOf(Error);
+    expect(importFailureNotice(cause)).toMatchObject({ title: '这份 EPUB 读不出来', message: expect.stringContaining('重新下载') });
+    expect(await loadShelfBooks()).toEqual([]);
+    expect([...state.files.keys()]).toEqual([asset.uri]);
   });
 
   it('reuses the old ID and reading records for repeated import and removal/restoration', async () => {
@@ -427,7 +440,7 @@ describe('native catalog append parity without data loss', () => {
     expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
   });
 
-  it('reports a conflicting ready publication and preserves both files', async () => {
+  it('recovers a verified final publication and preserves mismatched staging bytes', async () => {
     await legacyBook();
     const targetUri = publication + 'legacy-id.epub';
     const stagingUri = publication + '.importing-legacy-id.epub';
@@ -435,9 +448,70 @@ describe('native catalog append parity without data loss', () => {
     state.hashes.set(stagingUri, 'f'.repeat(64));
     await saveBookFileIntent('legacy-id', { kind: 'import', phase: 'ready', existing: true, targetUri, stagingUri,
       book: { id: 'legacy-id', title: '旧书名', format: 'epub', sourceHash: digest } });
-    await expect(importBookAsset(asset)).rejects.toThrow('书籍文件校验不一致');
+
+    expect(await shelfIds()).toContain('legacy-id');
+    expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
+    expect(await importBookAsset(asset)).toMatchObject({ status: 'imported', isDuplicate: true });
     expect(state.files.get(targetUri)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(state.files.has(stagingUri)).toBe(false);
+    const preserved = [...state.files.entries()].filter(([uri]) => uri.startsWith(publication + '.import-conflict-legacy-id-'));
+    expect(preserved.map(([, bytes]) => bytes)).toEqual([new Uint8Array([9])]);
+    expect(await state.layer!.store.listAnnotations('legacy-id')).toHaveLength(1);
+  });
+
+  it.each(['failed move', 'cancelled between moves', 'cancelled before promotion', 'parse failure'] as const)('isolates and repairs conflicting publication copies after %s', async (failure) => {
+    await legacyBook();
+    const targetUri = publication + 'legacy-id.epub';
+    const stagingUri = publication + '.importing-legacy-id.epub';
+    state.files.set(targetUri, new Uint8Array([8]));
+    state.hashes.set(targetUri, 'e'.repeat(64));
+    state.files.set(stagingUri, new Uint8Array([9]));
+    state.hashes.set(stagingUri, 'f'.repeat(64));
+    await saveBookFileIntent('legacy-id', { kind: 'import', phase: 'ready', existing: true, targetUri, stagingUri,
+      book: { id: 'legacy-id', title: '旧书名', format: 'epub', sourceHash: digest } });
+
+    await expect(shelfIds()).resolves.toContain('legacy-id');
+    await expect(importBookAsset(pickedBook('b'))).resolves.toMatchObject({ status: 'imported', book: { id: 'b'.repeat(64) } });
+    await expect(shelfIds()).resolves.toEqual(['legacy-id', 'b'.repeat(64)]);
+    await expect(removeShelfBook('legacy-id')).rejects.toThrow('书籍文件校验不一致');
+    await expect(deleteShelfBook('legacy-id')).rejects.toThrow('书籍文件校验不一致');
+    expect(state.files.get(targetUri)).toEqual(new Uint8Array([8]));
     expect(state.files.get(stagingUri)).toEqual(new Uint8Array([9]));
     expect(await driver.all('SELECT * FROM book_file_operations')).toHaveLength(1);
+
+    state.failure = 'hash';
+    await expect(loadShelfBooks()).rejects.toThrow('hash failed');
+    state.failure = '';
+
+    const controller = new AbortController();
+    if (failure === 'parse failure') state.failure = 'parse';
+    const originalMove = File.prototype.move;
+    const move = vi.spyOn(File.prototype, 'move').mockImplementation(async function (this: File, ...args) {
+      if (failure === 'failed move' && this.uri === targetUri) throw new Error('move failed');
+      const shouldCancel = (failure === 'cancelled between moves' && this.uri === stagingUri) ||
+        (failure === 'cancelled before promotion' && this.uri === targetUri);
+      await originalMove.apply(this, args);
+      if (shouldCancel) controller.abort();
+    });
+    const reason = failure === 'failed move' ? 'move failed' : failure === 'parse failure' ? 'invalid publication' : undefined;
+    const repair = importBookAsset(asset, { signal: controller.signal });
+    if (reason) await expect(repair).rejects.toThrow(reason);
+    else await expect(repair).rejects.toMatchObject({ name: 'AbortError' });
+    move.mockRestore();
+    state.failure = '';
+
+    const pending = await driver.all<{ payload_json: string }>('SELECT payload_json FROM book_file_operations');
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(pending[0]!.payload_json)).toMatchObject({ phase: 'ready', book: { id: 'legacy-id', sourceHash: digest } });
+    expect(state.files.has(stagingUri)).toBe(false);
+    expect(state.files.has(targetUri)).toBe(failure !== 'cancelled before promotion');
+    await expect(shelfIds()).resolves.toEqual(['legacy-id', 'b'.repeat(64)]);
+    await expect(importBookAsset(asset)).resolves.toMatchObject({ status: 'imported', book: { id: 'legacy-id', progressPercent: 25 } });
+    const preserved = [...state.files.entries()].filter(([uri]) => uri.startsWith(publication + '.import-conflict-legacy-id-'));
+    expect(preserved.map(([, bytes]) => bytes[0]).sort()).toEqual([8, 9]);
+    expect(state.files.get(targetUri)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(state.files.get(asset.uri)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await state.layer!.store.listAnnotations('legacy-id')).toHaveLength(1);
+    expect(await driver.all('SELECT * FROM book_file_operations')).toEqual([]);
   });
 });

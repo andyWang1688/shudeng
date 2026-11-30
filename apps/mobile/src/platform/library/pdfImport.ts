@@ -12,7 +12,6 @@ export interface PdfImportConfirmation {
   readonly message: string;
 }
 
-/** Only the native inspection port can produce the typed PDF failures. */
 export function importFailureNotice(cause: unknown): PdfImportConfirmation {
   if (cause instanceof PdfOpenError) {
     return {
@@ -20,7 +19,14 @@ export function importFailureNotice(cause: unknown): PdfImportConfirmation {
       message: cause.message,
     };
   }
-  return { title: '导入失败', message: cause instanceof Error ? cause.message : String(cause) };
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (/\bReadiumZIPFoundation\.Archive\.ArchiveError\b/.test(message)) {
+    return {
+      title: '这份 EPUB 读不出来',
+      message: '文件可能不完整或已损坏。请重新下载或获取一份完整的 EPUB，再导入。',
+    };
+  }
+  return { title: '导入失败', message };
 }
 
 export function pdfImportConfirmation(info: PdfImportInfo): PdfImportConfirmation | null {

@@ -1,7 +1,7 @@
 /** Write-ahead intents bridge SQLite and publication files across process termination. */
 import { File, Paths } from 'expo-file-system';
 import type { SaveBookInput, SQLiteDriver } from '@shudeng/core/db';
-import { advanceRagIndexRevision, deletePendingBookIndex } from '@shudeng/core';
+import { advanceRagIndexRevision, createLocalId, deletePendingBookIndex } from '@shudeng/core';
 import { getDataLayer } from '../db';
 
 export type BookFileIntent = {
@@ -78,13 +78,21 @@ export async function recordBookIndexState(driver: SQLiteDriver, book: Pick<Save
 }
 
 const busy = new Map<string, { changesPublication: boolean }>();
-type MissingImport = BookFileIntent & { readonly book: SaveBookInput };
+type PendingImport = {
+  readonly intent: BookFileIntent & { readonly book: SaveBookInput };
+  readonly conflict?: string;
+};
 class MissingImportFileError extends Error {
   constructor() {
     super('导入的书籍文件缺失，请重新导入');
   }
 }
-let recovery: Promise<ReadonlyMap<string, MissingImport>> | null = null;
+class ImportFileConflictError extends Error {
+  constructor() {
+    super('书籍文件校验不一致，已保留文件，请重新导入原文件恢复本书');
+  }
+}
+let recovery: Promise<ReadonlyMap<string, PendingImport>> | null = null;
 
 export function isBookFileOperationActive(id: string): boolean { return busy.get(id)?.changesPublication === true; }
 
@@ -121,6 +129,15 @@ async function removeIndex(id: string): Promise<void> {
   }
 }
 
+/** Caller holds the book's lock. Keep each conflicting copy outside the active import paths. */
+export async function preserveConflictingBookFile(file: File, id: string, format: SaveBookInput['format']): Promise<void> {
+  let preserved: File;
+  do {
+    preserved = new File(Paths.document, 'Books', createLocalId('.import-conflict-' + id) + '.' + format);
+  } while (preserved.exists);
+  await file.move(preserved);
+}
+
 export async function recoverBookFileIntent(id: string, intent: BookFileIntent): Promise<void> {
   const { store, driver } = await getDataLayer();
   const target = new File(intent.targetUri);
@@ -131,9 +148,12 @@ export async function recoverBookFileIntent(id: string, intent: BookFileIntent):
       // Prefer the verified staged copy when replacing an interrupted/corrupt final copy.
       const available = staging.exists ? staging : target.exists ? target : null;
       if (!available) throw new MissingImportFileError();
-      const hash = await available.digest('SHA-256');
-      if (hash.toLowerCase() !== intent.book.sourceHash.toLowerCase()) throw new Error('书籍文件校验不一致，已保留文件，请重新导入');
-      if (available.uri !== target.uri) {
+      const expectedHash = intent.book.sourceHash.toLowerCase();
+      if ((await available.digest('SHA-256')).toLowerCase() !== expectedHash) {
+        if (available !== staging || !target.exists || (await target.digest('SHA-256')).toLowerCase() !== expectedHash)
+          throw new ImportFileConflictError();
+        await preserveConflictingBookFile(staging, id, intent.book.format);
+      } else if (available === staging && staging.uri !== target.uri) {
         if (target.exists) target.delete();
         await available.move(target);
       }
@@ -182,11 +202,11 @@ export async function recoverBookFileIntent(id: string, intent: BookFileIntent):
 }
 
 /** Active operations are excluded; only work left by a previous process or failed cleanup is recovered. */
-export async function recoverBookFileOperations(): Promise<ReadonlyMap<string, MissingImport>> {
+export async function recoverBookFileOperations(): Promise<ReadonlyMap<string, PendingImport>> {
   if (recovery) return recovery;
   const operation = (async () => {
     const { driver } = await getDataLayer();
-    const missing = new Map<string, MissingImport>();
+    const pending = new Map<string, PendingImport>();
     const rows = await driver.all<{ id: string; kind: string; payload_json: string }>('SELECT id, kind, payload_json FROM book_file_operations ORDER BY created_at');
     for (const row of rows) {
       if (busy.has(row.id)) continue;
@@ -208,13 +228,14 @@ export async function recoverBookFileOperations(): Promise<ReadonlyMap<string, M
         if (intent.kind === 'import' && intent.phase === 'staging' && intent.book)
           await recoverBookFileIntent(row.id, { ...relocated, phase: 'ready' });
       } catch (error) {
-        if (!(error instanceof MissingImportFileError) || !intent.book) throw error;
-        missing.set(row.id, { ...relocated, phase: 'ready', book: intent.book });
+        if (!intent.book || !(error instanceof MissingImportFileError || error instanceof ImportFileConflictError)) throw error;
+        pending.set(row.id, { intent: { ...relocated, phase: 'ready', book: intent.book },
+          ...(error instanceof ImportFileConflictError ? { conflict: error.message } : {}) });
       } finally {
         unlock();
       }
     }
-    return missing;
+    return pending;
   })().finally(() => { if (recovery === operation) recovery = null; });
   recovery = operation;
   return operation;
