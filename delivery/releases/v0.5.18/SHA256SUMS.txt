@@ -1,0 +1,3 @@
+b1e8b473d49e5dcc4cb2519fb541f53e05b17cd6858716c3df2d69b0900eb5b8  Shudeng-v0.5.18-ios-simulator.zip
+e7d1233da860d0c50ada25456ad04598c24ff51879dc054f0b68c02dbe27b9bf  INSTALL.md
+d61cd40216a85a6bedd45a170abd425cdda02bbd511a6bcfd3dbf90dbce39106  release-manifest.json
