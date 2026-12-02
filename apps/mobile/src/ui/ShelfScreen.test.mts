@@ -108,6 +108,7 @@ function shelf(
       PageSearch: "PageSearch",
     },
     "./components/useHaptics": { useHaptics: () => () => {} },
+    "./SigningExpiry": { SigningExpiryNotice: "SigningExpiryNotice" },
     "./tabInteraction": {
       useTabInteractionLock: (value: boolean) => locks.push(value),
     },

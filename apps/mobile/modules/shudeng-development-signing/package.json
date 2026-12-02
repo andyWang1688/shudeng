@@ -1,0 +1,6 @@
+{
+  "name": "shudeng-development-signing",
+  "version": "1.0.0",
+  "private": true,
+  "description": "iOS development provisioning expiry reminders"
+}
