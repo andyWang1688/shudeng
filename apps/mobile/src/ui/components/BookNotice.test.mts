@@ -438,6 +438,7 @@ async function shelf(removed: boolean, operation?: () => Promise<void>) {
       PageSearch: "PageSearch",
     },
     "./components/useHaptics": { useHaptics: () => () => {} },
+    "./SigningExpiry": { SigningExpiryNotice: "SigningExpiryNotice" },
     "./tabInteraction": { useTabInteractionLock() {} },
   });
   ui.render("ShelfScreen");

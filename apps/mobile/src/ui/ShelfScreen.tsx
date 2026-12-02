@@ -40,6 +40,7 @@ import { BookActionSheet } from "./components/BookActionSheet";
 import { EmptyState } from "./components/EmptyState";
 import { PageHeading, PageSearch } from "./components/PageChrome";
 import { useHaptics } from "./components/useHaptics";
+import { SigningExpiryNotice } from "./SigningExpiry";
 import { useTabInteractionLock } from "./tabInteraction";
 import { spacing, type as typeScale, usePalette, type Palette } from "./theme";
 
@@ -404,6 +405,7 @@ export function ShelfScreen() {
 
   const listHeader = (
     <View>
+      {showingRemoved ? null : <SigningExpiryNotice />}
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
       {error && books.length > 0 ? (
         <Text accessibilityRole="alert" style={styles.error}>
