@@ -97,6 +97,7 @@ function nativeFormHarness() {
     onCancelKey() {},
     onAdvanced() {},
     onWebSearchChange() {},
+    onRetryWebSearch() {},
     onTest() {},
     onCancelTest() {},
     onRemove() {},
@@ -176,17 +177,24 @@ test("iOS saved service forms expose neither preset nor protocol selection", () 
   h.unmount();
 });
 
-test("iOS search selection reflects the saved service and forwards both choices", () => {
+test("iOS search status stays off after an enable request until the check succeeds", () => {
   const h = nativeFormHarness();
-  const picker = () => nodes(h.render(), node => node.type === "Picker" && node.props.label === "联网搜索")[0];
-  assert.equal(picker(), undefined);
+  const label = (value: string) => nodes(h.render(), node => node.type === "Text" && node.props.children === value)[0];
+  const button = (value: string) => nodes(h.render(), node => node.type === "Button" && node.props.label === value)[0];
+  assert.equal(button("开启"), undefined);
   h.props.supportsWebSearch = true;
-  h.props.onWebSearchChange = (value: boolean) => { h.props.webSearchEnabled = value; };
-  assert.equal(picker().props.selection, "off");
-  picker().props.onSelectionChange("on");
-  assert.equal(picker().props.selection, "on");
-  picker().props.onSelectionChange("off");
-  assert.equal(picker().props.selection, "off");
+  const choices: boolean[] = [];
+  h.props.onWebSearchChange = (value: boolean) => choices.push(value);
+  assert.ok(label("已关闭"));
+  button("开启").props.onPress();
+  h.props.webSearchCheck = { status: "failed", message: "请填写 API Key。" };
+  assert.ok(label("已关闭"));
+  assert.ok(button("重试"));
+  h.props.webSearchCheck = undefined;
+  h.props.webSearchEnabled = true;
+  assert.ok(label("已开启"));
+  button("关闭").props.onPress();
+  assert.deepEqual(choices, [true, false]);
   h.unmount();
 });
 
