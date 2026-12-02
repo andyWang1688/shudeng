@@ -1,5 +1,5 @@
 /** AI 服务连通性测试：用 Agent 对一句固定问题跑一轮，不写聊天记录。 */
-import { InMemoryBookSource, createChatModel, runBookAgent } from '@shudeng/core/agent';
+import { InMemoryBookSource, checkProviderWebSearch, createChatModel, runBookAgent } from '@shudeng/core/agent';
 import type { AIConfig } from './aiConfig';
 import { fetch as expoFetch } from 'expo/fetch';
 
@@ -11,6 +11,16 @@ export interface AITestOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 22_000;
+
+export function testAIWebSearch(config: AIConfig, options: Pick<AITestOptions, 'signal'> = {}) {
+  return checkProviderWebSearch({
+    provider: config.provider,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    apiKey: config.apiKey,
+    fetch: expoFetch,
+  }, options.signal);
+}
 
 /**
  * 固定问题跑一轮 Agent 测试连接。任何路径（成功/异常/超时/取消）都 resolve，

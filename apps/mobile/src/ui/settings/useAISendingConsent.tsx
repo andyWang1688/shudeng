@@ -33,11 +33,18 @@ export function useAISendingConsent() {
     };
   }, []);
 
-  const confirmAISending = useCallback((service: Pick<AIServiceDraft, "name" | "baseUrl">, action: string): Promise<boolean> => {
+  const confirmAISending = useCallback((
+    service: Pick<AIServiceDraft, "name" | "baseUrl">,
+    action: string,
+    purpose?: "web-search-check",
+  ): Promise<boolean> => {
     // Do not replace a visible request with a duplicate invocation.
     if (!mounted.current || pending.current) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
-      const next = { id: ++sequence.current, message: aiSendingNotice(service), action, resolve };
+      const message = purpose === "web-search-check"
+        ? "本次只向“" + service.name + "”（" + new URL(service.baseUrl).hostname + "）发送固定短句和联网工具设置，可能产生少量费用。"
+        : aiSendingNotice(service);
+      const next = { id: ++sequence.current, message, action, resolve };
       pending.current = next;
       setRequest(next);
     });

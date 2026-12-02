@@ -107,6 +107,8 @@ test("service search is an unsaved choice and only offered for supported service
       writes: any[] = [];
     let closes = 0,
       confirms = 0;
+    const checks: any[] = [];
+    let completeCheck!: (result: { ok: boolean; message: string }) => void;
     const saved = {
       id: "model-1",
       secretId: "retained-secret",
@@ -122,6 +124,8 @@ test("service search is an unsaved choice and only offered for supported service
       windowSize: "",
       key: "",
       setKey() {},
+      setModel(value: string) { draft.model = value; },
+      setBaseUrl(value: string) { draft.baseUrl = value; },
       setWebSearchEnabled(value: boolean) {
         draft.webSearchEnabled = value;
       },
@@ -138,11 +142,17 @@ test("service search is an unsaved choice and only offered for supported service
         validateServiceDraft,
       },
       "../../platform/aiConfig": {
+        loadAIServiceForTest: async () => ({ apiKey: "synthetic-saved-key" }),
         saveAIService: async (...args: any[]) => {
           writes.push(args);
         },
       },
-      "../../platform/aiTest": {},
+      "../../platform/aiTest": {
+        testAIWebSearch: (...args: any[]) => {
+          checks.push(args);
+          return new Promise(resolve => { completeCheck = resolve; });
+        },
+      },
       "./useAISendingConsent": {
         useAISendingConsent: () => ({
           sendingConsent: null,
@@ -173,9 +183,46 @@ test("service search is an unsaved choice and only offered for supported service
       (n) => n.props?.testID === "ai-service-web-search",
     )[0];
     const supported = unavailable === undefined;
+    assert.equal(checks.length, 0);
     if (supported) {
       assert.equal(toggle.props.disabled, false);
       toggle.props.onValueChange(true);
+      toggle.props.onValueChange(true);
+      await flush();
+      assert.equal(checks.length, 1);
+      assert.equal(checks[0][0].apiKey, "synthetic-saved-key");
+      tree = render();
+      assert.equal(nodes(tree, n => n.props?.testID === "ai-service-web-search")[0].props.value, false);
+      assert.ok(row(tree, "测试中…"));
+      completeCheck({ ok: false, message: "测试网络断开" });
+      await flush();
+      tree = render();
+      assert.ok(row(tree, "测试网络断开"));
+      assert.equal(draft.webSearchEnabled, false);
+      row(tree, "重试").props.onPress();
+      await flush();
+      assert.equal(checks.length, 2);
+      completeCheck({ ok: true, message: "" });
+      await flush();
+      const currentToggle = () => nodes(render(), n => n.props?.testID === "ai-service-web-search")[0];
+      currentToggle().props.onValueChange(false);
+      currentToggle().props.onValueChange(true);
+      await flush();
+      assert.equal(checks.length, 2);
+      const form = () => nodes(render(), n => typeof n.type === "function" && n.type.name === "AIServiceForm")[0].props;
+      for (const field of ["model", "baseUrl"] as const) {
+        const original = draft[field];
+        form().onFieldChange(field, field === "model" ? "new-model" : "https://changed.example/v1");
+        assert.equal(form().webSearchEnabled, false);
+        form().onFieldChange(field, original);
+        const count = checks.length;
+        currentToggle().props.onValueChange(true);
+        await flush();
+        assert.equal(checks.length, count + 1);
+        completeCheck({ ok: true, message: "" });
+        await flush();
+        assert.equal(form().webSearchEnabled, true);
+      }
     } else {
       assert.equal(toggle, undefined);
       assert.equal(row(tree, "联网搜索").props.detail, unavailable);
@@ -185,7 +232,10 @@ test("service search is an unsaved choice and only offered for supported service
     tree = render();
     toggle = nodes(tree, (n) => n.props?.testID === "ai-service-web-search")[0];
     if (supported) assert.equal(toggle.props.value, true);
-    else assert.equal(draft.webSearchEnabled, false);
+    else {
+      assert.equal(draft.webSearchEnabled, false);
+      assert.equal(checks.length, 0);
+    }
     assert.equal(writes.length, 0);
     action(tree, "保存").props.onPress();
     await flush();

@@ -5,6 +5,7 @@ import type { AgentEvent, AgentRunSession } from './events.js';
 import { createChatModel } from './providers.js';
 import { createScriptedModel, ScriptedChatModel } from './testing.js';
 import { ProviderWebSearch, resolveWebSearchPolicy } from './web-search.js';
+import { checkProviderWebSearch } from './web-search-check.js';
 import { EvidenceRegistry, verifyCitations } from './evidence.js';
 
 const book = { id: 'reading-agent', title: '阅读工具', format: 'epub' as const, sourceHash: 'book-v1' };
@@ -63,6 +64,36 @@ function anthropicSSE(options: { searchError?: boolean; withAnswer?: boolean; wi
 }
 
 describe('reading Agent official infrastructure', () => {
+  it.each([
+    ['openai', 'https://api.openai.com/v1/responses', 'web_search', responseSSE('OK', false)],
+    ['anthropic', 'https://api.anthropic.com/v1/messages', 'web_search_20250305', anthropicSSE({ withSearch: false, text: 'OK' })],
+  ] as const)('uses the %s native search tool in the single setup test', async (provider, endpoint, tool, reply) => {
+    const requests: { url: string; body: Record<string, any> }[] = [];
+    const result = await checkProviderWebSearch({ provider, model: 'test-model', apiKey: 'synthetic', fetch: async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(reply, { headers: { 'content-type': 'text/event-stream' } });
+    } });
+    expect(result).toEqual({ ok: true });
+    expect(requests).toHaveLength(1);
+    const [{ url, body }] = requests as [typeof requests[number]];
+    expect(url).toBe(endpoint);
+    expect(body.tools).toEqual([expect.objectContaining({ type: tool })]);
+    const input = body.input ?? body.messages;
+    expect(input).toEqual([expect.objectContaining({ role: 'user', content: expect.anything() })]);
+    expect(JSON.stringify(input)).toContain('请只回复 OK。');
+    expect(body.instructions ?? body.system).toBeUndefined();
+    if (provider === 'openai') expect(body).toMatchObject({ max_output_tokens: 64, max_tool_calls: 1, store: false });
+    else expect(body).toMatchObject({ max_tokens: 64, tools: [{ max_uses: 1 }] });
+  });
+
+  it('rejects an explicit Anthropic search error even if the model replies OK', async () => {
+    const result = await checkProviderWebSearch({
+      provider: 'anthropic', model: 'test-model', apiKey: 'synthetic', fetch: async () =>
+        new Response(anthropicSSE({ searchError: true, text: 'OK' }), { headers: { 'content-type': 'text/event-stream' } }),
+    });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('未完成联网搜索') });
+  });
+
   it('sends reader preferences in every system prompt and can read a skill through the official read_file tool', async () => {
     const model = createScriptedModel([
       { chunks: [{ toolCalls: [{ id: 'skill_1', name: 'read_file', args: { file_path: '/reader/skills/explain-selection/SKILL.md' } }] }] },

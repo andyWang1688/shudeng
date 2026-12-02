@@ -37,6 +37,7 @@ export interface AgentModelConfig {
   fetch?: ProviderFetch;
   temperature?: number;
   maxTokens?: number;
+  maxRetries?: number;
   /** DeepSeek 原生思考开关（默认开启；其它 provider 忽略）。 */
   thinking?: boolean;
   reasoningEffort?: 'low' | 'high' | 'max';
@@ -245,6 +246,7 @@ function requireApiKey(config: AgentModelConfig): string {
 export function createChatModel(config: AgentModelConfig): AgentModelHandle {
   const apiKey = requireApiKey(config);
   const maxTokens = config.maxTokens ?? 8_192;
+  const caller = new ProviderAsyncCaller(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries });
   const webSearch = resolveWebSearchPolicy(config.provider, config.baseUrl, config.webSearch, config.model);
   const provider = webSearch.provider === 'deepseek' ? 'deepseek' : config.provider;
   const address = webSearch.provider === 'openai' ? config.baseUrl?.replace(/\/responses\/?$/, '') : config.baseUrl;
@@ -275,7 +277,7 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
           modelKwargs: { store: false },
           configuration: { baseURL: endpoint.sdkBaseURL, fetch },
         });
-        model.caller = new ProviderAsyncCaller({});
+        model.caller = caller;
         return { provider: 'openai', model: config.model, langChainModel: model satisfies BaseChatModel, subscribeActivity, webSearch,
           streamEnd: responsesEnd };
       }
@@ -289,7 +291,7 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
         ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
         configuration: { baseURL: endpoint.sdkBaseURL, fetch },
       });
-      model.caller = new ProviderAsyncCaller({});
+      model.caller = caller;
       return { provider: 'openai', model: config.model, langChainModel: model satisfies BaseChatModel, subscribeActivity, webSearch, streamEnd: completionsEnd };
     }
     case 'anthropic': {
@@ -301,7 +303,7 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
         ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
         clientOptions: { baseURL: endpoint.sdkBaseURL, fetch },
       });
-      model.caller = new ProviderAsyncCaller({});
+      model.caller = caller;
       return { provider: 'anthropic', model: config.model, langChainModel: model satisfies BaseChatModel, subscribeActivity, webSearch,
         streamEnd: anthropicEnd };
     }
@@ -315,7 +317,9 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
           streaming: true,
           timeout: 180_000,
           maxTokens: config.maxTokens ?? 16_384,
-          modelKwargs: deepSeekThinkingParams(thinking, config.reasoningEffort ?? 'high'),
+          modelKwargs: !thinking && webSearch.provider === 'deepseek'
+            ? { thinking: { type: 'disabled' } }
+            : deepSeekThinkingParams(thinking, config.reasoningEffort ?? 'high'),
           configuration: {
             baseURL: endpoint.sdkBaseURL,
             fetch: (input: RequestInfo | URL, init?: RequestInit) =>
@@ -324,7 +328,7 @@ export function createChatModel(config: AgentModelConfig): AgentModelHandle {
         },
         state,
       );
-      model.caller = new ProviderAsyncCaller({});
+      model.caller = caller;
       return { provider: 'deepseek', model: config.model, langChainModel: model satisfies BaseChatModel, subscribeActivity, webSearch, streamEnd: completionsEnd };
     }
     default: {

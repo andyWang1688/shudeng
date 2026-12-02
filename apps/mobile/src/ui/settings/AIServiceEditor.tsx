@@ -20,7 +20,7 @@ import {
   changedAIEndpointKeyMessage,
   validateServiceDraft,
 } from "../../platform/settings/aiCatalog";
-import { testAIConnection } from "../../platform/aiTest";
+import { testAIConnection, testAIWebSearch } from "../../platform/aiTest";
 import { useAISendingConsent } from "./useAISendingConsent";
 import { usePalette } from "../theme";
 import { SettingsEditorLayout } from "./SettingsEditorLayout";
@@ -70,6 +70,7 @@ export function AIServiceEditor({
   const [customProvider, setCustomProvider] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [webSearchCheck, setWebSearchCheck] = useState<AIServiceFormProps["webSearchCheck"]>();
   const [closingEditor, setClosingEditor] = useState(false);
   const inFlight = useRef(false);
   const controller = useRef<AbortController | null>(null);
@@ -89,6 +90,18 @@ export function AIServiceEditor({
     model: fieldReaders.current.model?.() ?? model,
     key: changingKey ? (fieldReaders.current.key?.() ?? key) : key,
   });
+  const checkedSearch = useRef<ReturnType<typeof searchTarget> | null>(null);
+  const keepSavedSearch = useRef(service?.webSearchEnabled === true);
+  const allowsSavedOrCheckedSearch = (target: ReturnType<typeof searchTarget>) =>
+    sameSearchTarget(checkedSearch.current, target) ||
+    (keepSavedSearch.current && !!service &&
+      sameSearchTarget(searchTarget(service.provider, { ...service, key: "" }), target));
+  const resetSearch = () => {
+    checkedSearch.current = null;
+    keepSavedSearch.current = false;
+    setWebSearchEnabled(false);
+    setWebSearchCheck(undefined);
+  };
   const currentFields = JSON.stringify({
     provider,
     name,
@@ -175,7 +188,8 @@ export function AIServiceEditor({
     inFlight.current = false;
     if (active()) setBusy(false);
   };
-  const draft = ({ name, baseUrl, model }: AIServiceFields): AIServiceDraft => {
+  const draft = (fields: AIServiceFields): AIServiceDraft => {
+    const { name, baseUrl, model } = fields;
     const tokens = parseContextWindowTokens(windowAutomatic ? "" : windowSize);
     if (windowAutomatic === false && tokens === undefined)
       throw new Error("请输入上下文 Token 数，或切回自动。");
@@ -185,7 +199,7 @@ export function AIServiceEditor({
       provider: serviceProvider,
       model,
       baseUrl,
-      webSearchEnabled: webSearchEnabled &&
+      webSearchEnabled: webSearchEnabled && allowsSavedOrCheckedSearch(searchTarget(serviceProvider, fields)) &&
         resolveWebSearchPolicy(serviceProvider, baseUrl, { enabled: true }, model).state.status === "enabled",
       ...(tokens !== undefined ? { contextWindowTokens: tokens } : {}),
     });
@@ -264,6 +278,54 @@ export function AIServiceEditor({
       controller.current = null;
     }
   };
+  const enableWebSearch = async () => {
+    if (!editable() || !supportsWebSearch) return;
+    const fields = readFields();
+    const target = searchTarget(serviceProvider, fields);
+    if (webSearchEnabled && allowsSavedOrCheckedSearch(target)) return;
+    if (sameSearchTarget(checkedSearch.current, target)) {
+      setWebSearchEnabled(true);
+      return;
+    }
+    if (!begin()) return;
+    resetSearch();
+    const request = new AbortController();
+    controller.current = request;
+    const pending = () => active() && !request.signal.aborted;
+    setWebSearchCheck({ status: "testing" });
+    try {
+      const value = validateServiceDraft({
+        name: fields.name, provider: serviceProvider, model: fields.model, baseUrl: fields.baseUrl,
+      });
+      const { key: enteredKey } = checkKey(value, fields.key);
+      if (service?.consentScope !== aiConsentScope(value) &&
+          !(await confirmAISending(value, "同意并测试联网", "web-search-check"))) return;
+      if (!pending()) return;
+      const saved = !enteredKey && service ? await loadAIServiceForTest(service.id, value) : null;
+      if (!pending()) return;
+      const result = await testAIWebSearch({ ...value, apiKey: enteredKey || saved?.apiKey || "" }, {
+        signal: request.signal,
+      });
+      if (!pending() || !sameSearchTarget(target, searchTarget(serviceProvider, readFields()))) return;
+      if (!result.ok) {
+        setWebSearchCheck({ status: "failed", message: result.message });
+        return;
+      }
+      if (baseUrl !== fields.baseUrl) setBaseUrl(fields.baseUrl);
+      if (model !== fields.model) setModel(fields.model);
+      if (key !== fields.key) setKey(fields.key);
+      checkedSearch.current = target;
+      setWebSearchEnabled(true);
+    } catch (error) {
+      if (pending()) {
+        setWebSearchCheck({ status: "failed", message: error instanceof Error ? error.message : "联网测试失败，请重试。" });
+      }
+    } finally {
+      if (active()) setWebSearchCheck(check => check?.status === "testing" ? undefined : check);
+      finish();
+      controller.current = null;
+    }
+  };
   const applyPreset = (value: AIService["provider"]) => {
     if (!editable() || service) return;
     const preset = PRESETS[value];
@@ -275,7 +337,7 @@ export function AIServiceEditor({
     setChangingKey(true);
     setRequiresNewKey(true);
     setFieldRevision((revision) => revision + 1);
-    setWebSearchEnabled(false);
+    resetSearch();
     setCustomProvider(false);
     setStatus("");
   };
@@ -305,6 +367,7 @@ export function AIServiceEditor({
         onPress: () => {
           if (!editable() || service) return;
           setProvider("openai");
+          resetSearch();
           setCustomProvider(true);
           setStatus("");
         },
@@ -355,10 +418,17 @@ export function AIServiceEditor({
     supportsWebSearch,
     ...(searchPolicy.status === "unsupported" && searchPolicy.message
       ? { webSearchUnavailableReason: searchPolicy.message } : {}),
-    webSearchEnabled: supportsWebSearch && webSearchEnabled,
+    webSearchEnabled: supportsWebSearch && webSearchEnabled &&
+      allowsSavedOrCheckedSearch(searchTarget(serviceProvider, { baseUrl, model, key })),
+    webSearchCheck,
     registerFieldReader,
     onFieldChange: (field, value) => {
       if (!editable()) return;
+      if (field !== "name") {
+        const previous = searchTarget(serviceProvider, { baseUrl, model, key });
+        const next = searchTarget(serviceProvider, { baseUrl, model, key, [field]: value });
+        if (!sameSearchTarget(previous, next) && !allowsSavedOrCheckedSearch(next)) resetSearch();
+      }
       ({ name: setName, baseUrl: setBaseUrl, model: setModel, key: setKey })[
         field
       ](value);
@@ -367,8 +437,9 @@ export function AIServiceEditor({
     onChoosePreset: chooseProvider,
     onProviderChange: (value) => {
       if (!editable() || service || !customProvider) return;
+      if (value === provider) return;
       setProvider(value);
-      setWebSearchEnabled(false);
+      resetSearch();
       setStatus("");
     },
     onChangeKey: () => {
@@ -376,6 +447,7 @@ export function AIServiceEditor({
     },
     onCancelKey: () => {
       if (!editable() || requiresNewKey) return;
+      if (readFields().key.trim() || key.trim()) resetSearch();
       setKey("");
       setChangingKey(false);
       setStatus("");
@@ -388,8 +460,15 @@ export function AIServiceEditor({
         });
     },
     onWebSearchChange: (value) => {
-      if (editable() && supportsWebSearch) setWebSearchEnabled(value);
+      if (!editable() || !supportsWebSearch) return;
+      if (value) void enableWebSearch();
+      else {
+        keepSavedSearch.current = false;
+        setWebSearchEnabled(false);
+        setWebSearchCheck(undefined);
+      }
     },
+    onRetryWebSearch: () => void enableWebSearch(),
     onTest: () => void test(),
     onCancelTest: () => controller.current?.abort(),
     onRemove: confirmRemove,
@@ -431,6 +510,17 @@ export function AIServiceEditor({
       {sendingConsent}
     </>
   );
+}
+
+function searchTarget(provider: AIService["provider"], fields: Pick<AIServiceFields, "baseUrl" | "model" | "key">) {
+  return {
+    identity: JSON.stringify([provider, fields.baseUrl.trim().replace(/\/+$/, ""), fields.model.trim()]),
+    draftKey: fields.key.trim(),
+  };
+}
+
+function sameSearchTarget(first: ReturnType<typeof searchTarget> | null, second: ReturnType<typeof searchTarget>) {
+  return first?.identity === second.identity && first.draftKey === second.draftKey;
 }
 
 function presetLabel(provider: AIService["provider"], address: string): string {

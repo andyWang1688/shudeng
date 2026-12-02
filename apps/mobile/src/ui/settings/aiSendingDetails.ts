@@ -17,3 +17,5 @@ export const AI_SENDING_DETAILS = [
     body: "保存或切换服务前可以取消。未配置 AI 或未确认发送说明，不影响本机阅读、笔记、书签和离线回看。更多保留与使用边界见“我的 → 关于书灯 → 隐私政策”。",
   },
 ] as const;
+
+export const webSearchTestNotice = "开启前会发送一次测试请求，可能产生少量模型费用。测试不包含你的书籍内容。";

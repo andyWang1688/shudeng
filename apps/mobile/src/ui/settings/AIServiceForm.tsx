@@ -14,6 +14,7 @@ import {
   showSettingsChoices,
 } from "./SettingsParts";
 import type { AIProvider } from "../../platform/aiConfig";
+import { webSearchTestNotice } from "./aiSendingDetails";
 
 export type AIServiceFields = {
   name: string;
@@ -38,6 +39,7 @@ export type AIServiceFormProps = {
   supportsWebSearch: boolean;
   webSearchUnavailableReason?: string;
   webSearchEnabled: boolean;
+  webSearchCheck?: { status: "testing" } | { status: "failed"; message: string } | undefined;
   onFieldChange: (field: keyof AIServiceFields, value: string) => void;
   registerFieldReader: (field: keyof AIServiceFields, read: () => string) => () => void;
   onChoosePreset: () => void;
@@ -46,6 +48,7 @@ export type AIServiceFormProps = {
   onCancelKey: () => void;
   onAdvanced: () => void;
   onWebSearchChange: (enabled: boolean) => void;
+  onRetryWebSearch: () => void;
   onTest: () => void;
   onCancelTest: () => void;
   onRemove: () => void;
@@ -142,12 +145,13 @@ export function AIServiceForm(props: AIServiceFormProps) {
       </SettingsSection>
       <SettingsSection
         {...(props.supportsWebSearch
-          ? { footer: "搜索由服务商提供，可能额外收费。" }
+          ? { footer: webSearchTestNotice }
           : {})}
       >
         {props.supportsWebSearch ? (
           <SettingsRow
             title="联网搜索"
+            {...(props.webSearchEnabled ? { detail: "已开启" } : {})}
             trailing={
               <Switch
                 testID="ai-service-web-search"
@@ -162,6 +166,20 @@ export function AIServiceForm(props: AIServiceFormProps) {
         ) : (
           <SettingsRow title="联网搜索" detail={props.webSearchUnavailableReason ?? "当前服务未确认支持"} />
         )}
+        {props.webSearchCheck?.status === "testing" && (
+          <>
+            <SettingsRow title="测试中…" trailing={<ActivityIndicator color={p.lampInk} />} />
+            <SettingsRow title="取消测试" onPress={props.onCancelTest} />
+          </>
+        )}
+        {props.webSearchCheck?.status === "failed" && (
+          <>
+            <SettingsRow title={props.webSearchCheck.message} />
+            <SettingsRow title="重试" disabled={props.busy} onPress={props.onRetryWebSearch} />
+          </>
+        )}
+      </SettingsSection>
+      <SettingsSection>
         <SettingsRow
           title="上下文窗口"
           detail={props.contextWindowLabel}
