@@ -116,6 +116,12 @@ test("system conversation list uses real grouped previews, explicit selection ac
   const titles = nodes(tree, n => n.type === "Text").map(n => n.props.children); assert.ok(titles.includes("真实书名")); assert.ok(titles.includes("标题 5")); assert.ok(!titles.includes("问题 5")); assert.ok(!titles.includes("回答 5"));
   const all = nodes(tree, n => n.type === "Button" && n.props.label === "查看全部 5 条对话")[0]; all.props.onPress(); assert.deepEqual(h.calls.at(-1), ["all", "a"]);
 });
+test("the iOS history hides the scroll edge over the first book group", () => {
+  const modifiers = get(presentation().render(), "List").props.modifiers;
+  assert.deepEqual(modifiers.filter((modifier: { type: string }) => modifier.type.startsWith("scrollEdgeEffect")), [
+    { type: "scrollEdgeEffectStyle", args: ["hidden", "top"] },
+  ]);
+});
 test("native search exposes all matches without disclosure or preview limits", () => {
   const h = presentation(); const tree = h.render({ searching: true });
   assert.equal(get(tree, "DisclosureGroup"), undefined); assert.equal(nodes(tree, n => n.type === "SwipeActions").length, 5);

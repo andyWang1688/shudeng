@@ -1,0 +1,53 @@
+diff --git a/build/swift-ui/modifiers/index.d.ts b/build/swift-ui/modifiers/index.d.ts
+index 482ba8f30f4f393a2d56708cc25314d25db2b521..f57caaa13a7c6e1e1f37d93a48bee020c1365c47 100644
+--- a/build/swift-ui/modifiers/index.d.ts
++++ b/build/swift-ui/modifiers/index.d.ts
+@@ -670,7 +670,7 @@ export declare const scrollIndicators: (visibility: "automatic" | "visible" | "h
+  * @platform ios 26.0+
+  * @see Official [SwiftUI documentation](https://developer.apple.com/documentation/swiftui/view/scrolledgeeffectstyle(_:for:)).
+  */
+-export declare const scrollEdgeEffectStyle: (style: "automatic" | "hard" | "soft", edges?: "all" | "top" | "bottom" | "leading" | "trailing" | "horizontal" | "vertical") => ModifierConfig;
++export declare const scrollEdgeEffectStyle: (style: "automatic" | "hard" | "soft" | "hidden", edges?: "all" | "top" | "bottom" | "leading" | "trailing" | "horizontal" | "vertical") => ModifierConfig;
+ export type UnitPointValue = 'zero' | 'topLeading' | 'top' | 'topTrailing' | 'leading' | 'center' | 'trailing' | 'bottomLeading' | 'bottom' | 'bottomTrailing';
+ /**
+  * Sets the default anchor point for a scroll view's content.
+diff --git a/ios/Modifiers/ScrollEdgeEffectStyleModifier.swift b/ios/Modifiers/ScrollEdgeEffectStyleModifier.swift
+index d856049d9442f9cd5c44816ab58775edfc4ae954..9ab7bb98eaf639deba71709a92dde153cb1865ce 100644
+--- a/ios/Modifiers/ScrollEdgeEffectStyleModifier.swift
++++ b/ios/Modifiers/ScrollEdgeEffectStyleModifier.swift
+@@ -7,6 +7,7 @@ internal enum ScrollEdgeEffectStyleOptions: String, Enumerable {
+   case automatic
+   case hard
+   case soft
++  case hidden
+ }
+ 
+ internal struct ScrollEdgeEffectStyleModifier: ViewModifier, Record {
+@@ -23,6 +24,8 @@ internal struct ScrollEdgeEffectStyleModifier: ViewModifier, Record {
+         content.scrollEdgeEffectStyle(.hard, for: edges.toEdge())
+       case .soft:
+         content.scrollEdgeEffectStyle(.soft, for: edges.toEdge())
++      case .hidden:
++        content.scrollEdgeEffectHidden(true, for: edges.toEdge())
+       }
+     } else {
+       content
+diff --git a/src/swift-ui/modifiers/index.ts b/src/swift-ui/modifiers/index.ts
+index 90427f2366882340be16ac69a23535666b8e3b87..c97232c7abd856d97ecd8b74ded9fcf182a746b9 100644
+--- a/src/swift-ui/modifiers/index.ts
++++ b/src/swift-ui/modifiers/index.ts
+@@ -876,12 +876,13 @@ export const scrollIndicators = (
+  * - `'automatic'`: the system picks the style.
+  * - `'hard'`: a bar with a defined edge separates the content.
+  * - `'soft'`: the content fades out gradually, without a defined edge.
++ * - `'hidden'`: the scroll edge effect is disabled.
+  * @param edges - The edges where the style applies. Defaults to `'all'`.
+  * @platform ios 26.0+
+  * @see Official [SwiftUI documentation](https://developer.apple.com/documentation/swiftui/view/scrolledgeeffectstyle(_:for:)).
+  */
+ export const scrollEdgeEffectStyle = (
+-  style: 'automatic' | 'hard' | 'soft',
++  style: 'automatic' | 'hard' | 'soft' | 'hidden',
+   edges: 'all' | 'top' | 'bottom' | 'leading' | 'trailing' | 'horizontal' | 'vertical' = 'all'
+ ) => createModifier('scrollEdgeEffectStyle', { style, edges });
+ 
