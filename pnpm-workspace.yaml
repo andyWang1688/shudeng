@@ -7,6 +7,7 @@ packageExtensions:
       # app.plugin.js requires this directly, but the upstream manifest omits it.
       '@expo/config-plugins': 58.0.11
 patchedDependencies:
+  '@expo/ui@58.0.26': patches/@expo__ui@58.0.26.patch
   expo-router@58.0.29: patches/expo-router@58.0.29.patch
   expo-symbols@58.0.4: patches/expo-symbols@58.0.4.patch
   foliate-js@0.0.0: patches/foliate-js@0.0.0.patch
