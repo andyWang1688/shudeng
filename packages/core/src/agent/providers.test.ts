@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AIMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import type { BookIdentity } from '../domain/types.js';
 import { runBookAgent } from './agent.js';
 import { InMemoryBookSource } from './book-source.js';
 import type { AgentEvent, AgentRunSession } from './events.js';
+import { checkProviderWebSearch } from './web-search-check.js';
 import {
   createChatModel,
   deepSeekThinkingParams,
@@ -48,6 +49,80 @@ function deepSeekSSE(parts: Array<Record<string, unknown>>, finishReason: string
     'data: [DONE]\n\n'
   );
 }
+
+describe('web search setup check', () => {
+  const config = { provider: 'deepseek' as const, model: 'deepseek-flash', apiKey: 'synthetic' };
+
+  it('sends exactly one short request with the native tool and rejects an interrupted OK', async () => {
+    const response = (end: string | null) => new Response(deepSeekSSE([{ role: 'assistant', content: 'OK' }], end), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(response('stop')).mockResolvedValueOnce(response(null));
+    expect(await checkProviderWebSearch({ ...config, fetch })).toEqual({ ok: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe('https://api.deepseek.com/v1/chat/completions');
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      messages: [{ role: 'user', content: '请只回复 OK。' }],
+      tools: [{ type: 'deepseek_web_search' }],
+      max_tokens: 64,
+      thinking: { type: 'disabled' },
+    });
+    expect(await checkProviderWebSearch({ ...config, fetch })).toMatchObject({ ok: false, message: expect.stringContaining('中断') });
+  });
+
+  it.each([
+    [401, 'Invalid key; provider detail', '检查 API Key'],
+    [403, 'Forbidden', '检查 API Key'],
+    [429, 'Rate limit', '额度不足'],
+    [400, 'web_search is unsupported for this model', '不支持联网搜索'],
+    [404, 'No such model', '检查设置'],
+  ])('classifies HTTP %s without exposing provider detail or resending', async (status, message, guidance) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ error: { message } }, { status }));
+    const result = await checkProviderWebSearch({ ...config, fetch });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining(guidance) });
+    expect(JSON.stringify(result)).not.toContain(message);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks missing credentials and known unsupported services without transport', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    expect(await checkProviderWebSearch({ ...config, apiKey: '', fetch })).toMatchObject({ ok: false, message: expect.stringContaining('API Key') });
+    expect(await checkProviderWebSearch({ ...config, model: 'deepseek-chat', fetch })).toMatchObject({ ok: false, message: expect.stringContaining('当前模型不支持') });
+    expect(await checkProviderWebSearch({ ...config, baseUrl: 'https://relay.example/v1', fetch })).toMatchObject({ ok: false, message: expect.stringContaining('当前服务未确认支持') });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes network failure, the 10 second deadline and cancellation', async () => {
+    const offline = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new TypeError('offline'));
+    expect(await checkProviderWebSearch({ ...config, fetch: offline })).toMatchObject({ ok: false, message: expect.stringContaining('检查网络') });
+    expect(offline).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }));
+      const slow = checkProviderWebSearch({ ...config, fetch });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await slow).toMatchObject({ ok: false, message: expect.stringContaining('10 秒') });
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+
+      const controller = new AbortController();
+      const abandoned = checkProviderWebSearch({ ...config, fetch }, controller.signal);
+      await vi.advanceTimersByTimeAsync(1);
+      controller.abort();
+      expect(await abandoned).toMatchObject({ ok: false, message: expect.stringContaining('已取消') });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('DeepSeek provider 适配', () => {
   it('sends both the device date and the web tool for a colloquial current news question', async () => {

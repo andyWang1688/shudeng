@@ -116,6 +116,18 @@ function find(node: any, predicate: (node: any) => boolean): any {
   return null;
 }
 
+test("web search check consent describes its actual payload and uses only the service hostname", async () => {
+  const h = harness("hook");
+  const permission = h.result.confirmAISending(local, "同意并测试联网", "web-search-check");
+  h.render();
+  const notice = h.notice();
+  assert.match(notice.props.message, /本机服务.*127.0.0.1.*固定短句和联网工具设置/);
+  assert.doesNotMatch(notice.props.message, /private|原文|对话/);
+  notice.props.actions[0].onPress();
+  assert.equal(await permission, false);
+  h.unmount();
+});
+
 test("consent uses the native paper-card title/message and save action resolves once", async () => {
   const h = harness("hook");
   let results = 0;

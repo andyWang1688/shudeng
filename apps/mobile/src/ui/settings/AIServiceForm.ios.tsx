@@ -31,6 +31,7 @@ import {
   tag,
 } from "@expo/ui/swift-ui/modifiers";
 import type { AIServiceFields, AIServiceFormProps } from "./AIServiceForm";
+import { webSearchTestNotice } from "./aiSendingDetails";
 
 function ServiceField({
   label,
@@ -177,25 +178,45 @@ export function AIServiceForm(props: AIServiceFormProps) {
       <Section
         footer={
           props.supportsWebSearch ? (
-            <Text>搜索由服务商提供，可能额外收费。</Text>
+            <Text>{webSearchTestNotice}</Text>
           ) : undefined
         }
       >
         {props.supportsWebSearch ? (
-          <Picker
-            label="联网搜索"
-            selection={props.webSearchEnabled ? "on" : "off"}
-            onSelectionChange={(value) => props.onWebSearchChange(value === "on")}
-            modifiers={[pickerStyle("menu"), disabled(props.busy)]}
-          >
-            <Text modifiers={[tag("off")]}>关闭</Text>
-            <Text modifiers={[tag("on")]}>开启</Text>
-          </Picker>
+          <LabeledContent label="联网搜索">
+            <HStack spacing={12}>
+              <Text modifiers={[foregroundStyle("secondary")]}>
+                {props.webSearchEnabled ? "已开启" : "已关闭"}
+              </Text>
+              <Button
+                label={props.webSearchEnabled ? "关闭" : "开启"}
+                onPress={() => props.onWebSearchChange(!props.webSearchEnabled)}
+                modifiers={[
+                  ...action,
+                  accessibilityLabel(props.webSearchEnabled ? "关闭联网搜索" : "开启联网搜索"),
+                ]}
+              />
+            </HStack>
+          </LabeledContent>
         ) : (
           <LabeledContent label="联网搜索">
             <Text>{props.webSearchUnavailableReason ?? "当前服务未确认支持"}</Text>
           </LabeledContent>
         )}
+        {props.webSearchCheck?.status === "testing" && (
+          <>
+            <HStack><Text>测试中…</Text><ProgressView /></HStack>
+            <Button label="取消测试" onPress={props.onCancelTest} />
+          </>
+        )}
+        {props.webSearchCheck?.status === "failed" && (
+          <>
+            <Text modifiers={[foregroundStyle("secondary")]}>{props.webSearchCheck.message}</Text>
+            <Button label="重试" onPress={props.onRetryWebSearch} modifiers={action} />
+          </>
+        )}
+      </Section>
+      <Section>
         {disclosure("上下文窗口", props.onAdvanced, props.contextWindowLabel)}
       </Section>
       <Section footer={<Text>发送测试短文，可能产生费用。</Text>}>
