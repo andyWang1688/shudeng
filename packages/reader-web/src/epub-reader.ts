@@ -433,9 +433,9 @@ export class EpubReader {
   }
 
   private chapterFor(index: number, range?: Range): string {
-    if (this.isChunkedRange(range)) return this.title
     const label = this.view.getProgressOf?.(index, range).tocItem?.label
     if (label?.trim()) return epubChapterTitle(this.title, label)
+    if (this.isChunkedRange(range)) return this.title
     if (this.view.lastLocation?.section?.current === index) return this.lastProgress?.chapter ?? this.title
     const href = this.view.book?.sections?.[index]?.id
     const find = (items: TocEntry[]): string | undefined => {
@@ -450,8 +450,7 @@ export class EpubReader {
   }
 
   private isChunkedRange(range?: Range): boolean {
-    // Missing fragment IDs in chunk placeholders confuse upstream TOCProgress.
-    // Keep the exact CFI, but never persist an unrelated chapter's title.
+    // A chunk without a resolved TOC item must not inherit the last title.
     return !!range?.startContainer?.ownerDocument?.querySelector?.('[data-foliate-chunk]')
   }
 
@@ -911,9 +910,10 @@ export class EpubReader {
   private progressPayload(detail: FoliateLocation): ProgressPayload | null {
     const cfi = detail?.cfi
     if (!cfi) return null
-    const chunked = this.isChunkedRange(detail.range)
-    const chapter = chunked ? this.title
-      : epubChapterTitle(this.title, detail.tocItem?.label, this.nativeOriginal?.progress.chapter ?? this.lastProgress?.chapter)
+    const tocItem = detail.tocItem
+    const previousChapter = !tocItem && this.isChunkedRange(detail.range) ? undefined
+      : this.nativeOriginal?.progress.chapter ?? this.lastProgress?.chapter
+    const chapter = epubChapterTitle(this.title, tocItem?.label, previousChapter)
     const axis = this.view.renderer?.scrollProp
     const doc = detail.range?.startContainer?.ownerDocument
     const scrollViewport = this.flow === 'scrolled' && !this.fixedLayout && doc &&
@@ -927,7 +927,7 @@ export class EpubReader {
         type: 'epub',
         cfi,
         chapter,
-        ...(!chunked && detail.tocItem?.href ? { tocHref: detail.tocItem.href } : {}),
+        ...(tocItem?.href ? { tocHref: tocItem.href } : {}),
         fraction: this.startFraction ?? (typeof detail.fraction === 'number' ? detail.fraction : 0),
         href: this.view.book?.sections?.[detail.section?.current ?? 0]?.id ?? '',
       },

@@ -214,24 +214,31 @@ test('native stepping across single-page chunks in one spine uses the engine pag
   } finally { state.restore() }
 })
 
-test('chunk progress, selection and bookmark payloads use the book title instead of an unreliable TOC label', async () => {
+test('chunk progress, selection and bookmark payloads preserve the resolved TOC item', async () => {
   const state = await fixture()
   try {
     const placeholder = state.current.createElement('h1')
     placeholder.setAttribute('data-foliate-chunk', '1')
     state.current.body.appendChild(placeholder)
-    state.reader.element.getProgressOf = () => ({ tocItem: { label: 'Wrong final chapter' } })
-    state.emitRelocate({ cfi: CURRENT_CFI, fraction: .5, section: { current: 1 }, tocItem: { label: 'Wrong final chapter' }, range: state.current.createRange() })
+    const tocItem = { label: 'Nested chapter', href: 'current.xhtml#nested' }
+    state.reader.element.getProgressOf = () => ({ tocItem })
+    state.emitRelocate({ cfi: CURRENT_CFI, fraction: .5, section: { current: 1 }, tocItem, range: state.current.createRange() })
     const progress = state.progresses.at(-1)
-    assert.equal(progress.chapter, 'Book')
-    assert.equal(progress.locator.chapter, 'Book')
+    assert.equal(progress.chapter, tocItem.label)
+    assert.equal(progress.locator.chapter, tocItem.label)
+    assert.equal(progress.locator.tocHref, tocItem.href)
     const selected = state.reader.selectFirstText()
-    assert.equal(selected.locator.chapter, 'Book')
+    assert.equal(selected.locator.chapter, tocItem.label)
     assert.equal(selected.locator.cfi, CURRENT_CFI)
     state.reader.bookmarkContext([], 28)
     const context = state.messages.find(message => message.type === 'reader:bookmark-context')
-    assert.equal(context.payload.locator.chapter, 'Book')
+    assert.equal(context.payload.locator.chapter, tocItem.label)
     assert.equal(context.payload.locator.cfi, CURRENT_CFI)
+    state.reader.element.getProgressOf = () => ({})
+    state.emitRelocate({ cfi: CURRENT_CFI, fraction: .6, section: { current: 1 }, range: state.current.createRange() })
+    assert.equal(state.progresses.at(-1).chapter, 'Book')
+    assert.equal(state.progresses.at(-1).locator.tocHref, undefined)
+    assert.equal(state.reader.selectFirstText().locator.chapter, 'Book')
   } finally { state.restore() }
 })
 

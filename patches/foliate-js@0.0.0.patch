@@ -1,5 +1,5 @@
 diff --git a/paginator.js b/paginator.js
-index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced1323392753893 100644
+index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..4ed55f4e2581a2d0ad842e2194d72657d4605bb2 100644
 --- a/paginator.js
 +++ b/paginator.js
 @@ -1542,6 +1542,8 @@ export class Paginator extends HTMLElement {
@@ -85,7 +85,18 @@ index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced13233
                  this.render()
                  break
              case 'column-gap': {
-@@ -3176,6 +3205,11 @@ export class Paginator extends HTMLElement {
+@@ -2041,6 +2070,10 @@ export class Paginator extends HTMLElement {
+     #spineOf(index) {
+         return this.#units[index]?.spine ?? index
+     }
++    #emitLoad(doc, index) {
++        this.#splits.get(this.#spineOf(index))?.registerFragments(doc)
++        this.dispatchEvent(new CustomEvent('load', { detail: { doc, index: this.#spineOf(index) } }))
++    }
+     // Map a public { index: spine, anchor } target to the unit holding it
+     async #toUnitTarget(target) {
+         const { index, anchor } = target
+@@ -3176,6 +3209,11 @@ export class Paginator extends HTMLElement {
          this.#bgAnimContext = null
          const state = this.#touchState
          if (state) state.active = false
@@ -97,7 +108,7 @@ index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced13233
          if (state?.blocked) {
              this.#touchScrolled = false
              return
-@@ -3288,6 +3322,8 @@ export class Paginator extends HTMLElement {
+@@ -3288,6 +3326,8 @@ export class Paginator extends HTMLElement {
          this.#bgAnimContext = null
          const state = this.#touchState
          if (state) state.active = false
@@ -106,7 +117,17 @@ index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced13233
          if (state?.blocked) {
              this.#touchScrolled = false
              return
-@@ -4075,6 +4111,36 @@ export class Paginator extends HTMLElement {
+@@ -3945,8 +3985,7 @@ export class Paginator extends HTMLElement {
+                 this.#applyStyles(doc)
+                 await yieldToFrame()
+                 if (this.#views.get(index) !== view || view.document !== doc) return
+-                this.dispatchEvent(new CustomEvent('load',
+-                    { detail: { doc, index: this.#spineOf(index) } }))
++                this.#emitLoad(doc, index)
+             }
+             // Adjacent sections reuse the primary view's cached layout
+             // — they must NOT call #beforeRender, which would modify
+@@ -4075,6 +4114,36 @@ export class Paginator extends HTMLElement {
              }
          }
      }
@@ -143,7 +164,17 @@ index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced13233
      #canGoToIndex(index) {
          return index >= 0 && index <= this.sections.length - 1
      }
-@@ -4423,6 +4489,8 @@ export class Paginator extends HTMLElement {
+@@ -4174,8 +4243,7 @@ export class Paginator extends HTMLElement {
+                 this.#applyStyles(detail.doc)
+                 await yieldToFrame()
+                 if (this.#views.get(index)?.document !== detail.doc) return
+-                this.dispatchEvent(new CustomEvent('load',
+-                    { detail: { ...detail, index: this.#spineOf(detail.index) } }))
++                this.#emitLoad(detail.doc, detail.index)
+             }
+             await this.#display(Promise.resolve(section.load())
+                 .then(async src => {
+@@ -4423,6 +4491,8 @@ export class Paginator extends HTMLElement {
          this.#primaryView?.destroyLoupe()
      }
      destroy() {
@@ -152,3 +183,123 @@ index 350149930ecc0f77e6ec6bc7a8647b5d63d44f96..63e178de9c00fa71fd7c1f08ced13233
          const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
              ?? this.#vtProgrammatic?.transition
          this.#vtDrag = null
+diff --git a/progress.js b/progress.js
+index 57280199c51d6c17bdb434ee5d8333d937f44e12..0a98ac4a816c243f3b1876417b187686d36aa33a 100644
+--- a/progress.js
++++ b/progress.js
+@@ -1,3 +1,5 @@
++import { chunkFragments } from './section-chunks.js'
++
+ // assign a unique ID for each TOC item
+ const assignIDs = toc => {
+     let id = 0
+@@ -28,7 +30,7 @@ export class TOCProgress {
+             const [id, fragment] = splits[i] ?? []
+             const value = { fragment, item }
+             if (grouped.has(id)) grouped.get(id).items.push(value)
+-            else grouped.set(id, { prev: items[i - 1], items: [value] })
++            else grouped.set(id, { id, prev: items[i - 1], items: [value] })
+         }
+         const map = new Map()
+         for (const [i, id] of ids.entries()) {
+@@ -46,9 +48,33 @@ export class TOCProgress {
+         if (!obj) return null
+         const { prev, items } = obj
+         if (!items) return prev
+-        if (!range || items.length === 1 && !items[0].fragment) return items[0].item
++        if (!range) return items[0].item
+ 
+         const doc = range.startContainer.getRootNode()
++        const fragmentInChunk = chunkFragments.get(doc)
++        if (fragmentInChunk) {
++            if (obj.id !== id) return null
++            const start = range.cloneRange()
++            start.collapse(true)
++            let nearest, closest
++            for (const { fragment, item } of items) {
++                const el = fragment ? fragmentInChunk(fragment, this.getFragment) : doc.body
++                if (!el) continue
++                if (start.comparePoint(el, 0) > 0) {
++                    if (!start.startContainer.contains(el) || !el.parentNode) continue
++                    const boundary = doc.createRange()
++                    boundary.setStartBefore(el)
++                    boundary.collapse(true)
++                    if (start.compareBoundaryPoints(0, boundary) < 0) continue
++                }
++                if (!closest || closest === el || closest.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) {
++                    nearest = item
++                    closest = el
++                }
++            }
++            return nearest ?? null
++        }
++        if (items.length === 1 && !items[0].fragment) return items[0].item
+         for (const [i, { fragment }] of items.entries()) {
+             const el = this.getFragment(doc, fragment)
+             if (!el) continue
+diff --git a/section-chunks.js b/section-chunks.js
+index 622237b36bb7d6d39388a73ab3a8006e65af0bbf..6a3b283a82a524e0a8f0eeef87420af0ce4eff45 100644
+--- a/section-chunks.js
++++ b/section-chunks.js
+@@ -11,6 +11,7 @@
+ // lands on the same node.
+ 
+ export const CHUNK_ATTRIBUTE = 'data-foliate-chunk'
++export const chunkFragments = new WeakMap()
+ 
+ const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+     'input', 'link', 'meta', 'source', 'track', 'wbr'])
+@@ -111,13 +112,13 @@ export const splitSection = (html, count) => {
+ 
+     // The path to the element holding each id, for anchors resolved by id
+     const ids = new Map()
++    const names = new Map()
+     const indexOf = new Map()
+     Array.from(body.children, (el, t) => {
+         indexOf.set(el, t)
+         if (Array.isArray(chunkOf[t])) Array.from(el.children, (child, c) => indexOf.set(child, c))
+     })
+-    for (const el of body.querySelectorAll('[id]')) {
+-        if (ids.has(el.id)) continue
++    for (const el of body.querySelectorAll('[id], [name]')) {
+         const t = topLevel(doc, el)
+         const path = [indexOf.get(t)]
+         if (Array.isArray(chunkOf[path[0]]) && el !== t) {
+@@ -125,7 +126,9 @@ export const splitSection = (html, count) => {
+             while (child.parentElement !== t) child = child.parentElement
+             path.push(indexOf.get(child))
+         }
+-        ids.set(el.id, path)
++        if (el.id && !ids.has(el.id)) ids.set(el.id, path)
++        const name = el.getAttribute('name')
++        if (name && !names.has(name)) names.set(name, path)
+     }
+ 
+     const style = doc.createElement('style')
+@@ -203,7 +206,25 @@ export const splitSection = (html, count) => {
+     const locate = anchor => typeof anchor === 'number' ? atFraction(anchor)
+         : resolve(getSkeleton(), anchor) ?? resolve(getFull(), anchor) ?? { chunk: 0 }
+ 
+-    return { count, chunkOf, chunk, isEmpty, locate, fraction }
++    // A missing heading is represented by the nearest placeholder in the
++    // rendered chunk. Its position relative to the live text is still valid.
++    const registerFragments = doc => {
++        const children = new WeakMap()
++        chunkFragments.set(doc, (fragment, getFragment) => {
++            const path = ids.get(fragment) ?? names.get(fragment)
++            if (!path) return getFragment(doc, fragment)
++            let el = doc.body
++            for (const i of path) {
++                if (isPlaceholder(el)) return el
++                if (!children.has(el)) children.set(el, ownChildren(el))
++                el = children.get(el)[i]
++                if (!el) return null
++            }
++            const exact = getFragment(doc, fragment)
++            return exact && el.contains(exact) ? exact : el
++        })
++    }
++    return { count, chunkOf, chunk, isEmpty, locate, fraction, registerFragments }
+ }
+ 
+ /**
