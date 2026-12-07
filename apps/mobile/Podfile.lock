@@ -3516,7 +3516,7 @@ DEPENDENCIES:
   - "ExpoSQLite (from `../../../node_modules/.pnpm/expo-sqlite@58.0.15_expo@58.0.22_react-native@0.88.1_patch_hash=b7be3012f58eec8bf612f9b_ce3a6ffff2b2a5973f451c88bbffdc5c/node_modules/expo-sqlite/ios`)"
   - "ExpoStatusBar (from `../../../node_modules/.pnpm/expo-status-bar@58.0.4_expo@58.0.22_react-native@0.88.1_patch_hash=b7be3012f58eec8bf612_82417dc027e5863941fdbd5f1afa22ca/node_modules/expo-status-bar/ios`)"
   - "ExpoSymbols (from `../../../node_modules/.pnpm/expo-symbols@58.0.4_patch_hash=7eb578c9eb068e80002aa6887821d4f2723ad6918bf80d27c3d30159_2275bff6e14325d0e72c5f1d3ab1eb90/node_modules/expo-symbols/ios`)"
-  - "ExpoUI (from `../../../node_modules/.pnpm/@expo+ui@58.0.26_@babel+core@7.29.7_expo@58.0.22_react-dom@19.3.0_react@19.3.0__react-n_bacda58541d6912adc2ddeb65ea648d8/node_modules/@expo/ui/ios`)"
+  - "ExpoUI (from `../../../node_modules/.pnpm/@expo+ui@58.0.26_patch_hash=f86483f3d49952435823eec5582029b99ca89e0cb0d5a2ded889fd0cc23_b764c23e0d5ce2e752cbf4e670a374fe/node_modules/@expo/ui/ios`)"
   - "fast_float (from `../../../node_modules/.pnpm/react-native@0.88.1_patch_hash=b7be3012f58eec8bf612f9b5a6ed872161e7314bcf64429989ab8e63_9ff11434f8fd5731d5518dadfdeed683/node_modules/react-native/third-party-podspecs/fast_float.podspec`)"
   - "FBLazyVector (from `../../../node_modules/.pnpm/react-native@0.88.1_patch_hash=b7be3012f58eec8bf612f9b5a6ed872161e7314bcf64429989ab8e63_9ff11434f8fd5731d5518dadfdeed683/node_modules/react-native/Libraries/FBLazyVector`)"
   - "fmt (from `../../../node_modules/.pnpm/react-native@0.88.1_patch_hash=b7be3012f58eec8bf612f9b5a6ed872161e7314bcf64429989ab8e63_9ff11434f8fd5731d5518dadfdeed683/node_modules/react-native/third-party-podspecs/fmt.podspec`)"
@@ -3685,7 +3685,7 @@ EXTERNAL SOURCES:
   ExpoSymbols:
     :path: "../../../node_modules/.pnpm/expo-symbols@58.0.4_patch_hash=7eb578c9eb068e80002aa6887821d4f2723ad6918bf80d27c3d30159_2275bff6e14325d0e72c5f1d3ab1eb90/node_modules/expo-symbols/ios"
   ExpoUI:
-    :path: "../../../node_modules/.pnpm/@expo+ui@58.0.26_@babel+core@7.29.7_expo@58.0.22_react-dom@19.3.0_react@19.3.0__react-n_bacda58541d6912adc2ddeb65ea648d8/node_modules/@expo/ui/ios"
+    :path: "../../../node_modules/.pnpm/@expo+ui@58.0.26_patch_hash=f86483f3d49952435823eec5582029b99ca89e0cb0d5a2ded889fd0cc23_b764c23e0d5ce2e752cbf4e670a374fe/node_modules/@expo/ui/ios"
   fast_float:
     :podspec: "../../../node_modules/.pnpm/react-native@0.88.1_patch_hash=b7be3012f58eec8bf612f9b5a6ed872161e7314bcf64429989ab8e63_9ff11434f8fd5731d5518dadfdeed683/node_modules/react-native/third-party-podspecs/fast_float.podspec"
   FBLazyVector:

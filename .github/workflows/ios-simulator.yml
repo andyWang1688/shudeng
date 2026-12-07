@@ -43,19 +43,6 @@ jobs:
           fi
           printf 'sha=%s\n' "$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      - name: Check out the workflow lock for older compatible commits
-        if: steps.source.outputs.sha != (github.event.pull_request.head.sha || github.sha)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          sparse-checkout: apps/mobile/Podfile.lock
-          sparse-checkout-cone-mode: false
-
-      - name: Save the workflow lock
-        if: steps.source.outputs.sha != (github.event.pull_request.head.sha || github.sha)
-        run: cp apps/mobile/Podfile.lock "$RUNNER_TEMP/workflow-Podfile.lock"
-
       - name: Check out the selected source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -97,11 +84,13 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @shudeng/mobile exec expo prebuild --platform ios --no-install
-          lock=apps/mobile/Podfile.lock
-          if [[ ! -f "$lock" ]]; then
-            lock="$RUNNER_TEMP/workflow-Podfile.lock"
+          # Older compatible source commits can use the workflow's verified lock.
+          if [[ -f apps/mobile/Podfile.lock ]]; then
+            cp apps/mobile/Podfile.lock apps/mobile/ios/Podfile.lock
+          else
+            git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+            git show 'FETCH_HEAD:apps/mobile/Podfile.lock' > apps/mobile/ios/Podfile.lock
           fi
-          cp "$lock" apps/mobile/ios/Podfile.lock
           cd apps/mobile/ios
           pod install --deployment
 
