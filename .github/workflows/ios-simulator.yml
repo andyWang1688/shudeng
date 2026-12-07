@@ -91,6 +91,29 @@ jobs:
             git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
             git show 'FETCH_HEAD:apps/mobile/Podfile.lock' > apps/mobile/ios/Podfile.lock
           fi
+          # The CocoaPods archive host has a broken TLS certificate. Seed an
+          # isolated cache from Microsoft's official package of the same version.
+          work=$(mktemp -d "$RUNNER_TEMP/onnxruntime.XXXXXXXX")
+          export CP_CACHE_DIR="$RUNNER_TEMP/cocoapods"
+          cache="$CP_CACHE_DIR/Pods"
+          pod_dir="$cache/Release/onnxruntime-c/1.30.0-36ca0"
+          spec_dir="$cache/Specs/Release/onnxruntime-c"
+          mkdir -p "$pod_dir/Headers" "$spec_dir"
+          printf '%s' 1.17.0 > "$cache/VERSION"
+          curl -fsSL --retry 2 -o "$work/runtime.nupkg" \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg
+          printf '%s  %s\n' 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2 \
+            "$work/runtime.nupkg" | shasum -a 256 -c
+          curl -fsSL --retry 2 -o "$spec_dir/1.30.0-36ca0.podspec.json" \
+            https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/1.30.0/onnxruntime-c.podspec.json
+          printf '%s  %s\n' 36ca0f2cdbc89c6b330ec5287c3faf5ca6ed394d \
+            "$spec_dir/1.30.0-36ca0.podspec.json" | shasum -a 1 -c
+          unzip -p "$work/runtime.nupkg" runtimes/ios/native/onnxruntime.xcframework.zip > "$work/framework.zip"
+          ditto -x -k "$work/framework.zip" "$pod_dir"
+          cp "$pod_dir/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/"*.h "$pod_dir/Headers/"
+          unzip -p "$work/runtime.nupkg" LICENSE > "$pod_dir/LICENSE"
+          unzip -p "$work/runtime.nupkg" ThirdPartyNotices.txt > "$RUNNER_TEMP/onnxruntime-notices.txt"
+          rm -rf "$work"
           cd apps/mobile/ios
           pod install --deployment
 
@@ -111,6 +134,7 @@ jobs:
           test -s "$app/main.jsbundle"
           node scripts/package-rn-notices.mjs "$app" "$RUNNER_TEMP/shudeng-metro.map"
           node scripts/package-rn-notices.mjs --check "$app"
+          cp "$RUNNER_TEMP/onnxruntime-notices.txt" "$app/ONNXRuntime-NuGet-ThirdPartyNotices.txt"
           excluded=$(find "$app" \( -iname '*OpenDyslexic*.otf' -o -iname '*.epub' -o -iname '*.pdf' \
             -o -iname '*.sqlite*' -o -iname '*.db' \
             -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.pem' -o -iname '*.key' \
@@ -142,7 +166,9 @@ jobs:
             '{source_commit: $commit, workflow_commit: $workflow, run: $run,
               runner_image: $image, xcode: $xcode, simulator_sdk: $sdk, node: $node, pnpm: $pnpm,
               cocoapods: $pods, podfile_lock_sha256: $pods_sha, bundle_id: $bundle,
-              minimum_ios: $minimum, archive: $zip}' > build-manifest.json
+              minimum_ios: $minimum, archive: $zip,
+              onnxruntime: {source: "Microsoft.ML.OnnxRuntime 1.30.0 (NuGet)",
+                            sha256: "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2"}}' > build-manifest.json
           {
             printf '# 安装书灯 iOS 模拟器包\n\n'
             printf '源码提交为 `%s`。需要 Apple Silicon Mac、Xcode 和 iOS 模拟器。最低构建目标为 iOS %s。\n\n' "$SOURCE_SHA" "$minimum_ios"
