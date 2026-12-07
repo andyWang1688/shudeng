@@ -526,6 +526,8 @@ private final class ImmersivePdfView: PDFView {
   private let rasterCache = PdfContinuousRasterCache()
   private var rasterTimer: Timer?
   private let cachedDrawing = UserDefaults.standard.bool(forKey: "ShudengPDFCachedDrawing")
+  private let fitDiagnostics = UserDefaults.standard.bool(forKey: "ShudengPDFFitDiagnostics")
+    ? PdfFitDiagnostics() : nil
   private let viewportTrace = UserDefaults.standard.bool(forKey: "ShudengPDFViewportTrace")
   private var lastViewport: String?
 
@@ -533,10 +535,11 @@ private final class ImmersivePdfView: PDFView {
     rasterTimer?.invalidate()
     rasterTimer = nil
     lastViewport = nil
+    fitDiagnostics?.reset()
     rasterCache.close()
     guard continuous, let document, let url = document.documentURL else { return }
     if cachedDrawing { rasterCache.open(document, url: url) }
-    guard cachedDrawing || viewportTrace else { return }
+    guard cachedDrawing || viewportTrace || fitDiagnostics != nil else { return }
     let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
       self?.prepareVisibleRasters()
     }
@@ -552,7 +555,10 @@ private final class ImmersivePdfView: PDFView {
     guard center < document.pageCount else { return }
     let scale = scaleFactor * window.screen.scale
     guard scale.isFinite, scale > 0, scale < 256 else { return }
-    rasterCache.prepare(center: center, pageCount: document.pageCount, scale: scale, directionHint: direction)
+    let fitViewport = fitDiagnostics?.update(view: self, window: window, document: document,
+                                             page: centerPage, index: center) ?? false
+    rasterCache.prepare(center: center, pageCount: document.pageCount, scale: scale,
+                        directionHint: direction, fitViewport: fitViewport)
     if viewportTrace {
       let pages = visiblePages.map { String(document.index(for: $0) + 1) }.joined(separator: ",")
       let anchorY = convert(centerPoint, to: centerPage).y
@@ -565,12 +571,19 @@ private final class ImmersivePdfView: PDFView {
   }
 
   override func draw(_ page: PDFPage, to context: CGContext) {
+    let fitSample = fitDiagnostics?.sample(page: page, context: context)
     if cachedDrawing, let document = page.document, let ref = page.pageRef {
       let crop = page.bounds(for: .cropBox)
       if page.rotation == 0, crop.origin == .zero, page.annotations.isEmpty,
-         rasterCache.draw(document: document, index: ref.pageNumber - 1, crop: crop, in: context) {
+         rasterCache.draw(document: document, index: ref.pageNumber - 1, crop: crop,
+                          in: context, fitSample: fitSample) {
         return
       }
+    }
+    if let fitSample {
+      let generation = cachedDrawing ? rasterCache.diagnosticGeneration : "unavailable"
+      fitSample.log(mode: cachedDrawing ? "B" : "A", branch: "native", source: "unavailable",
+                    generation: generation, interpolation: context.interpolationQuality)
     }
     super.draw(page, to: context)
   }
@@ -582,6 +595,103 @@ private final class ImmersivePdfView: PDFView {
 }
 
 #if targetEnvironment(simulator)
+private final class PdfFitDiagnostics {
+  static let pageIndex = 69
+  // The fit scale and source ROI of the retained SE 3 screenshots.
+  static let scaleStep = 21
+  private static let roiPixels = CGRect(x: 220, y: 225, width: 310, height: 835)
+  private let lock = NSLock()
+  private var viewport: Viewport?
+  private var windowStart: CFTimeInterval = 0
+  private var sampleCount = 0
+
+  private struct Viewport {
+    let document: ObjectIdentifier
+    let roi: CGRect
+    let metadata: String
+  }
+
+  struct Sample {
+    let geometry: String
+
+    func log(mode: String, branch: String, source: String, generation: String,
+             interpolation: CGInterpolationQuality) {
+      NSLog("ShudengPDF fit mode=%@ branch=%@ page=70 %@ interpolationHint=%d generation=%@ source={%@}",
+            mode, branch, geometry, interpolation.rawValue, generation, source)
+    }
+  }
+
+  func reset() {
+    lock.lock()
+    viewport = nil
+    lock.unlock()
+  }
+
+  func update(view: PDFView, window: UIWindow, document: PDFDocument, page: PDFPage, index: Int) -> Bool {
+    let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+    let anchor = view.convert(center, to: page)
+    let screen = window.screen
+    let scale = screen.scale
+    let size = screen.coordinateSpace.bounds.size
+    var next: Viewport?
+    if index == Self.pageIndex, abs(view.scaleFactor - 0.6303) <= 0.006,
+       abs(anchor.y - 420.4) <= 5, abs(anchor.x - page.bounds(for: .cropBox).midX) <= 5,
+       abs(size.width * scale - 750) < 1, abs(size.height * scale - 1334) < 1 {
+      let transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
+      let windowROI = screen.coordinateSpace.convert(Self.roiPixels.applying(transform), to: window)
+      let pageROI = view.convert(view.convert(windowROI, from: window), to: page)
+      let visible = view.visiblePages.map { document.index(for: $0) + 1 }
+      let metadata = "viewScale=\(view.scaleFactor) anchor=\(anchor) visible=\(visible) "
+        + "screenScale=\(scale) nativeScale=\(screen.nativeScale) viewContentScale=\(view.contentScaleFactor) "
+        + "nativeBounds=\(screen.nativeBounds) displayBox=\(view.displayBox.rawValue) "
+        + "displayBounds=\(page.bounds(for: view.displayBox)) roiPDF=\(pageROI)"
+      next = Viewport(document: ObjectIdentifier(document), roi: pageROI, metadata: metadata)
+    }
+    lock.lock()
+    viewport = next
+    lock.unlock()
+    return next != nil
+  }
+
+  func sample(page: PDFPage, context: CGContext) -> Sample? {
+    guard page.pageRef?.pageNumber == Self.pageIndex + 1, let document = page.document else { return nil }
+    let time = CACurrentMediaTime()
+    let clip = context.boundingBoxOfClipPath
+    lock.lock()
+    guard let viewport, viewport.document == ObjectIdentifier(document), clip.intersects(viewport.roi) else {
+      lock.unlock()
+      return nil
+    }
+    if time - windowStart >= 1 {
+      windowStart = time
+      sampleCount = 0
+    }
+    guard sampleCount < 8 else {
+      lock.unlock()
+      return nil
+    }
+    sampleCount += 1
+    lock.unlock()
+
+    let device = context.userSpaceToDeviceSpaceTransform
+    let crop = page.bounds(for: .cropBox)
+    let deviceScale = CGSize(width: hypot(device.a, device.b), height: hypot(device.c, device.d))
+    let geometry = "time=\(time) \(viewport.metadata) ctm=\(context.ctm) userToDevice=\(device) "
+      + "devicePxPerPDFPt=\(deviceScale) crop=\(crop) clip=\(clip) "
+      + "cropDevice=\(Self.corners(crop, device)) clipDevice=\(Self.corners(clip, device))"
+    return Sample(geometry: geometry)
+  }
+
+  private static func corners(_ rect: CGRect, _ transform: CGAffineTransform) -> String {
+    let points = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                  CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY)]
+    return points.map { point in
+      let p = point.applying(transform)
+      return "\(p)/phase(\(p.x - floor(p.x)),\(p.y - floor(p.y)))"
+    }.joined(separator: ",")
+  }
+}
+
 /// Only supplies page pixels to PDFKit. Its scroll view, selection and navigation remain in use.
 private final class PdfContinuousRasterCache {
   // Share the queue and live pixel budget across reader views, including views being replaced.
@@ -601,6 +711,9 @@ private final class PdfContinuousRasterCache {
 
   // The cached image needs headroom over the device transform for fractional tile sampling.
   private static let sampling: CGFloat = 1.5
+  private let fitDiagnostics = UserDefaults.standard.bool(forKey: "ShudengPDFFitDiagnostics")
+  private let fitDensity = UserDefaults.standard.string(forKey: "ShudengPDFFitDensity")
+  private let fitInterpolation = UserDefaults.standard.string(forKey: "ShudengPDFFitInterpolation")
   private let lock = NSLock()
   private let trace = UserDefaults.standard.bool(forKey: "ShudengPDFRasterTrace")
   private let session = UUID().uuidString
@@ -609,6 +722,7 @@ private final class PdfContinuousRasterCache {
   private var generation = 0
   private var nextJobID = 0
   private var scaleStep = 0
+  private var fitComparison = false
   private var center: Int?
   private var direction = 0
   private var wanted: [Int] = []
@@ -635,21 +749,26 @@ private final class PdfContinuousRasterCache {
     center = nil
     direction = 0
     scaleStep = 0
+    fitComparison = false
     wanted.removeAll()
     images.removeAll()
     attempted.removeAll()
   }
 
-  func prepare(center: Int, pageCount: Int, scale: CGFloat, directionHint: Int = 0) {
+  func prepare(center: Int, pageCount: Int, scale: CGFloat, directionHint: Int = 0, fitViewport: Bool = false) {
     let step = Int((scale * 16).rounded(.up))
     lock.lock()
     defer { lock.unlock() }
     guard owner != nil else { return }
+    let compareFit = fitDiagnostics && fitViewport && step == PdfFitDiagnostics.scaleStep
+      && (fitDensity == "device" || fitInterpolation == "none" || fitInterpolation == "inherit")
+    let changedFit = compareFit != fitComparison
     let movement = self.center.map { center == $0 ? 0 : (center > $0 ? 1 : -1) } ?? 0
     let nextDirection = directionHint != 0 ? directionHint : (movement == 0 ? direction : movement)
-    if scaleStep != step || self.center != center || direction != nextDirection {
+    if scaleStep != step || self.center != center || direction != nextDirection || changedFit {
       let zoomed = scaleStep != step
-      invalidate(zoomed ? "scale" : (direction != nextDirection ? "direction" : "range"))
+      invalidate(zoomed ? "scale" : (changedFit ? "fitViewport" : (direction != nextDirection ? "direction" : "range")))
+      fitComparison = compareFit
       scaleStep = step
       self.center = center
       direction = nextDirection
@@ -657,6 +776,7 @@ private final class PdfContinuousRasterCache {
       wanted = ([center] + (1...6).flatMap { [center + $0 * forward, center - $0 * forward] })
         .filter { $0 >= 0 && $0 < pageCount }
       if zoomed { images.removeAll() }
+      if changedFit && fitDensity == "device" { images.removeValue(forKey: PdfFitDiagnostics.pageIndex) }
       images = images.filter { wanted.contains($0.key) }
       attempted = Set(images.keys)
     }
@@ -671,24 +791,58 @@ private final class PdfContinuousRasterCache {
     }
   }
 
-  func draw(document: PDFDocument, index: Int, crop: CGRect, in context: CGContext) -> Bool {
+  var diagnosticGeneration: String {
+    lock.lock()
+    defer { lock.unlock() }
+    return "\(generation)"
+  }
+
+  private func isFitComparison(_ index: Int) -> Bool {
+    fitComparison && index == PdfFitDiagnostics.pageIndex
+  }
+
+  private func sampling(for index: Int) -> CGFloat {
+    isFitComparison(index) && fitDensity == "device" ? 1 : Self.sampling
+  }
+
+  func draw(document: PDFDocument, index: Int, crop: CGRect, in context: CGContext,
+            fitSample: PdfFitDiagnostics.Sample?) -> Bool {
     let transform = context.userSpaceToDeviceSpaceTransform
     let xScale = hypot(transform.a, transform.b)
     let yScale = hypot(transform.c, transform.d)
     lock.lock()
     defer { lock.unlock() }
+    let sampling = sampling(for: index)
     // Serialize borrowing and submission with invalidation. PDFKit can keep its own tiles.
     guard owner == ObjectIdentifier(document), let raster = images[index],
           xScale.isFinite, yScale.isFinite, xScale > 0, yScale > 0,
           // Leave PDFKit's unusual, downsampled or higher-resolution drawing paths alone.
           abs(transform.b) < 0.001, abs(transform.c) < 0.001,
           abs(xScale - yScale) < 0.01, xScale >= CGFloat(scaleStep - 2) / 16,
-          CGFloat(raster.image.width) >= crop.width * xScale * Self.sampling - 1,
-          CGFloat(raster.image.height) >= crop.height * yScale * Self.sampling - 1 else { return false }
+          CGFloat(raster.image.width) >= crop.width * xScale * sampling - 1,
+          CGFloat(raster.image.height) >= crop.height * yScale * sampling - 1 else { return false }
+    let originalInterpolation = context.interpolationQuality
+    var interpolation = CGInterpolationQuality.medium
+    if isFitComparison(index) {
+      switch fitInterpolation {
+      case "none": interpolation = .none
+      case "inherit": interpolation = originalInterpolation
+      default: break
+      }
+    }
     context.saveGState()
-    context.interpolationQuality = .medium
+    context.interpolationQuality = interpolation
     context.draw(raster.image, in: crop)
     context.restoreGState()
+    if let fitSample {
+      let image = raster.image
+      let density = CGSize(width: CGFloat(image.width) / crop.width, height: CGFloat(image.height) / crop.height)
+      let source = "job=\(raster.job.id) built=\(raster.job.generation) sampling=\(sampling) "
+        + "size=\(image.width)x\(image.height) stride=\(image.bytesPerRow) pxPerPDFPt=\(density) "
+        + "shouldInterpolate=\(image.shouldInterpolate) colorSpace=\(String(describing: image.colorSpace?.name))"
+      fitSample.log(mode: "B", branch: "cache", source: source,
+                    generation: "\(generation)", interpolation: interpolation)
+    }
     if trace, reported.insert(index).inserted {
       let size = "width=\(raster.image.width) height=\(raster.image.height)"
       let matrix = "ctm=\(transform.a),\(transform.d),\(transform.tx),\(transform.ty)"
@@ -701,7 +855,7 @@ private final class PdfContinuousRasterCache {
     guard running == nil, let url, let index = wanted.first(where: { !attempted.contains($0) }) else { return }
     nextJobID += 1
     let job = Job(id: nextJobID, generation: generation, index: index)
-    let resolution = CGFloat(scaleStep) / 16 * Self.sampling
+    let resolution = CGFloat(scaleStep) / 16 * sampling(for: index)
     running = job
     attempted.insert(index)
     log("request job=\(job.id) generation=\(job.generation) page=\(index + 1) resolution=\(resolution)")
