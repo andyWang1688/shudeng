@@ -118,9 +118,20 @@ jobs:
           pod install --deployment
 
       - name: Build Release for iOS Simulator
+        env:
+          IOS_BUILD_JOBS: '4'
+          BUILD_ENTRY_SHA: ${{ github.event.pull_request.head.sha || github.workflow_sha }}
         run: |
+          build_script=scripts/build-ios-rn.sh
+          if [[ "$BUILD_ENTRY_SHA" != "$(git rev-parse HEAD)" ]]; then
+            # Older source can use the current build entry without changing its checkout.
+            git fetch --depth=1 origin "$BUILD_ENTRY_SHA"
+            build_script=$(mktemp scripts/.build-ios-rn.XXXXXXXX)
+            trap 'unlink "$build_script"' EXIT
+            git show 'FETCH_HEAD:scripts/build-ios-rn.sh' > "$build_script"
+          fi
           export SOURCEMAP_FILE="$RUNNER_TEMP/shudeng-metro.map"
-          scripts/build-ios-rn.sh Release
+          bash "$build_script" Release
 
       - name: Package and verify the simulator app
         id: package

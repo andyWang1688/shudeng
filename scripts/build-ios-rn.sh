@@ -2,8 +2,12 @@
 # 书灯 RN/Expo iOS 构建入口：固定复用 .build，失败/中断清理临时产物，限制常驻构建上限。
 # 用法：scripts/build-ios-rn.sh [Debug|Release] [--no-build]
 # 可选 IOS_BUILD_JOBS=4 限制 xcodebuild 并发操作数。
-# 真机：IOS_DEVICE_UDID=<UDID> IOS_DEVELOPMENT_TEAM=<TEAM> scripts/build-ios-rn.sh Release
 set -Eeuo pipefail
+
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != macOS ]]; then
+  echo '书灯 iOS 只在 GitHub 托管的 macOS runner 构建。请运行 Actions → iOS Simulator package。' >&2
+  exit 2
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${1:-Release}"
