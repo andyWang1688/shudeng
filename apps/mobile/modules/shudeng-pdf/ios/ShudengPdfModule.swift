@@ -522,9 +522,298 @@ private func uniquePdfQuoteRange(_ quote: String, in text: String) -> NSRange? {
 }
 
 private final class ImmersivePdfView: PDFView {
+#if targetEnvironment(simulator)
+  private let rasterCache = PdfContinuousRasterCache()
+  private var rasterTimer: Timer?
+  private let cachedDrawing = UserDefaults.standard.bool(forKey: "ShudengPDFCachedDrawing")
+  private let viewportTrace = UserDefaults.standard.bool(forKey: "ShudengPDFViewportTrace")
+  private var lastViewport: String?
+
+  func configureRasterCache(continuous: Bool) {
+    rasterTimer?.invalidate()
+    rasterTimer = nil
+    lastViewport = nil
+    rasterCache.close()
+    guard continuous, let document, let url = document.documentURL else { return }
+    if cachedDrawing { rasterCache.open(document, url: url) }
+    guard cachedDrawing || viewportTrace else { return }
+    let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+      self?.prepareVisibleRasters()
+    }
+    rasterTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  func prepareVisibleRasters(direction: Int = 0) {
+    guard rasterTimer != nil, let document, let currentPage, let window else { return }
+    let centerPoint = CGPoint(x: bounds.midX, y: bounds.midY)
+    let centerPage = page(for: centerPoint, nearest: true) ?? currentPage
+    let center = document.index(for: centerPage)
+    guard center < document.pageCount else { return }
+    let scale = scaleFactor * window.screen.scale
+    guard scale.isFinite, scale > 0, scale < 256 else { return }
+    rasterCache.prepare(center: center, pageCount: document.pageCount, scale: scale, directionHint: direction)
+    if viewportTrace {
+      let pages = visiblePages.map { String(document.index(for: $0) + 1) }.joined(separator: ",")
+      let anchorY = convert(centerPoint, to: centerPage).y
+      let sample = String(format: "center=%d visible=%@ anchorY=%.1f scale=%.4f", center + 1, pages, anchorY, scaleFactor)
+      if sample != lastViewport {
+        lastViewport = sample
+        NSLog("ShudengPDF viewport %@", sample)
+      }
+    }
+  }
+
+  override func draw(_ page: PDFPage, to context: CGContext) {
+    if cachedDrawing, let document = page.document, let ref = page.pageRef {
+      let crop = page.bounds(for: .cropBox)
+      if page.rotation == 0, crop.origin == .zero, page.annotations.isEmpty,
+         rasterCache.draw(document: document, index: ref.pageNumber - 1, crop: crop, in: context) {
+        return
+      }
+    }
+    super.draw(page, to: context)
+  }
+
+  deinit { rasterTimer?.invalidate() }
+#endif
   override var safeAreaInsets: UIEdgeInsets { .zero }
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
 }
+
+#if targetEnvironment(simulator)
+/// Only supplies page pixels to PDFKit. Its scroll view, selection and navigation remain in use.
+private final class PdfContinuousRasterCache {
+  // Share the queue and live pixel budget across reader views, including views being replaced.
+  private static let queue = DispatchQueue(label: "dev.shudeng.pdf.continuous-raster", qos: .userInitiated)
+  private static let budget = PdfRasterPixelBudget()
+
+  private struct Job {
+    let id: Int
+    let generation: Int
+    let index: Int
+  }
+
+  private struct Raster {
+    let job: Job
+    let image: CGImage
+  }
+
+  // The cached image needs headroom over the device transform for fractional tile sampling.
+  private static let sampling: CGFloat = 1.5
+  private let lock = NSLock()
+  private let trace = UserDefaults.standard.bool(forKey: "ShudengPDFRasterTrace")
+  private let session = UUID().uuidString
+  private var owner: ObjectIdentifier?
+  private var url: URL?
+  private var generation = 0
+  private var nextJobID = 0
+  private var scaleStep = 0
+  private var center: Int?
+  private var direction = 0
+  private var wanted: [Int] = []
+  private var images: [Int: Raster] = [:]
+  private var attempted = Set<Int>()
+  private var reported = Set<Int>()
+  private var running: Job?
+
+  func open(_ document: PDFDocument, url: URL) {
+    lock.lock()
+    owner = ObjectIdentifier(document)
+    self.url = url
+    lock.unlock()
+    NSLog("ShudengPDF cached drawing enabled session=%@", session)
+  }
+
+  func close() {
+    lock.lock()
+    defer { lock.unlock() }
+    guard owner != nil else { return }
+    invalidate("document")
+    owner = nil
+    url = nil
+    center = nil
+    direction = 0
+    scaleStep = 0
+    wanted.removeAll()
+    images.removeAll()
+    attempted.removeAll()
+  }
+
+  func prepare(center: Int, pageCount: Int, scale: CGFloat, directionHint: Int = 0) {
+    let step = Int((scale * 16).rounded(.up))
+    lock.lock()
+    defer { lock.unlock() }
+    guard owner != nil else { return }
+    let movement = self.center.map { center == $0 ? 0 : (center > $0 ? 1 : -1) } ?? 0
+    let nextDirection = directionHint != 0 ? directionHint : (movement == 0 ? direction : movement)
+    if scaleStep != step || self.center != center || direction != nextDirection {
+      let zoomed = scaleStep != step
+      invalidate(zoomed ? "scale" : (direction != nextDirection ? "direction" : "range"))
+      scaleStep = step
+      self.center = center
+      direction = nextDirection
+      let forward = nextDirection == 0 ? 1 : nextDirection
+      wanted = ([center] + (1...6).flatMap { [center + $0 * forward, center - $0 * forward] })
+        .filter { $0 >= 0 && $0 < pageCount }
+      if zoomed { images.removeAll() }
+      images = images.filter { wanted.contains($0.key) }
+      attempted = Set(images.keys)
+    }
+    startLocked()
+  }
+
+  private func invalidate(_ reason: String) {
+    generation += 1
+    reported.removeAll()
+    if let running {
+      log("cancel job=\(running.id) generation=\(running.generation) current=\(generation) reason=\(reason)")
+    }
+  }
+
+  func draw(document: PDFDocument, index: Int, crop: CGRect, in context: CGContext) -> Bool {
+    let transform = context.userSpaceToDeviceSpaceTransform
+    let xScale = hypot(transform.a, transform.b)
+    let yScale = hypot(transform.c, transform.d)
+    lock.lock()
+    defer { lock.unlock() }
+    // Serialize borrowing and submission with invalidation. PDFKit can keep its own tiles.
+    guard owner == ObjectIdentifier(document), let raster = images[index],
+          xScale.isFinite, yScale.isFinite, xScale > 0, yScale > 0,
+          // Leave PDFKit's unusual, downsampled or higher-resolution drawing paths alone.
+          abs(transform.b) < 0.001, abs(transform.c) < 0.001,
+          abs(xScale - yScale) < 0.01, xScale >= CGFloat(scaleStep - 2) / 16,
+          CGFloat(raster.image.width) >= crop.width * xScale * Self.sampling - 1,
+          CGFloat(raster.image.height) >= crop.height * yScale * Self.sampling - 1 else { return false }
+    context.saveGState()
+    context.interpolationQuality = .medium
+    context.draw(raster.image, in: crop)
+    context.restoreGState()
+    if trace, reported.insert(index).inserted {
+      let size = "width=\(raster.image.width) height=\(raster.image.height)"
+      let matrix = "ctm=\(transform.a),\(transform.d),\(transform.tx),\(transform.ty)"
+      log("draw job=\(raster.job.id) built=\(raster.job.generation) generation=\(generation) page=\(index + 1) \(size) \(matrix)")
+    }
+    return true
+  }
+
+  private func startLocked() {
+    guard running == nil, let url, let index = wanted.first(where: { !attempted.contains($0) }) else { return }
+    nextJobID += 1
+    let job = Job(id: nextJobID, generation: generation, index: index)
+    let resolution = CGFloat(scaleStep) / 16 * Self.sampling
+    running = job
+    attempted.insert(index)
+    log("request job=\(job.id) generation=\(job.generation) page=\(index + 1) resolution=\(resolution)")
+    Self.queue.async { [weak self] in
+      guard let self else { return }
+      autoreleasepool { self.renderAndFinish(job, url: url, resolution: resolution) }
+      // Release a rejected result and its provider before admitting the next worker.
+      self.lock.lock()
+      self.running = nil
+      self.startLocked()
+      self.lock.unlock()
+    }
+  }
+
+  private func isCurrent(_ job: Job) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return generation == job.generation
+  }
+
+  private func renderAndFinish(_ job: Job, url: URL, resolution: CGFloat) {
+    let (image, reason) = render(job, url: url, resolution: resolution)
+    lock.lock()
+    defer { lock.unlock() }
+    log("complete job=\(job.id) generation=\(job.generation) page=\(job.index + 1) raster=\(image != nil)")
+    guard generation == job.generation, let image else {
+      let result = generation == job.generation ? reason : "generation"
+      log("reject job=\(job.id) generation=\(job.generation) current=\(generation) reason=\(result)")
+      return
+    }
+    images[job.index] = Raster(job: job, image: image)
+    log("commit job=\(job.id) generation=\(generation) page=\(job.index + 1)")
+  }
+
+  private func render(_ job: Job, url: URL, resolution: CGFloat) -> (CGImage?, String) {
+    guard isCurrent(job) else { return (nil, "generation") }
+    guard let document = PDFDocument(url: url), let page = document.page(at: job.index),
+          page.rotation == 0, page.annotations.isEmpty else { return (nil, "page") }
+    let crop = page.bounds(for: .cropBox)
+    let dimensions = CGSize(width: ceil(crop.width * resolution), height: ceil(crop.height * resolution))
+    guard crop.origin == .zero, dimensions.width > 0, dimensions.height > 0,
+          dimensions.width <= 2400, dimensions.height <= 3400 else { return (nil, "dimensions") }
+    let width = Int(dimensions.width), height = Int(dimensions.height)
+    let stride = ((width * 4 + 63) / 64) * 64
+    guard isCurrent(job) else { return (nil, "generation") }
+    let space = CGColorSpaceCreateDeviceRGB()
+    let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+    guard let provider = Self.budget.provider(bytes: stride * height, trace: trace, fill: { data in
+      // The image provider adopts this storage after the bitmap context has been destroyed.
+      // Avoid making a CGContext snapshot, which can allocate another copy of the pixels.
+      guard let context = CGContext(data: data, width: width, height: height, bitsPerComponent: 8,
+                                    bytesPerRow: stride, space: space, bitmapInfo: info.rawValue) else { return false }
+      context.setFillColor(gray: 1, alpha: 1)
+      context.fill(CGRect(origin: .zero, size: dimensions))
+      context.scaleBy(x: dimensions.width / crop.width, y: dimensions.height / crop.height)
+      page.draw(with: .cropBox, to: context)
+      return true
+    }) else { return (nil, "allocation") }
+    return (CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                    bytesPerRow: stride, space: space, bitmapInfo: info, provider: provider,
+                    decode: nil, shouldInterpolate: true, intent: .defaultIntent), "image")
+  }
+
+  private func log(_ message: @autoclosure () -> String) {
+    if trace { NSLog("ShudengPDF raster session=%@ %@", session, message()) }
+  }
+}
+
+private final class PdfRasterPixelBudget {
+  // Own pixel buffers only. Core Graphics decoding, PDFKit tiles and process RSS are separate.
+  private let limit = 40 * 1024 * 1024
+  private let lock = NSLock()
+  private var used = 0
+  private var peak = 0
+
+  func provider(bytes: Int, trace: Bool, fill: (UnsafeMutableRawPointer) -> Bool) -> CGDataProvider? {
+    lock.lock()
+    guard bytes <= limit - used else {
+      lock.unlock()
+      return nil
+    }
+    used += bytes
+    peak = max(peak, used)
+    if trace { NSLog("ShudengPDF raster bytes reserved=%d live=%d peak=%d", bytes, used, peak) }
+    lock.unlock()
+
+    var buffer: UnsafeMutableRawPointer?
+    guard posix_memalign(&buffer, 64, bytes) == 0, let buffer else {
+      release(bytes)
+      return nil
+    }
+    let owner = Unmanaged.passRetained(self)
+    if fill(buffer), let provider = CGDataProvider(dataInfo: owner.toOpaque(),
+                                                    data: buffer, size: bytes, releaseData: { info, data, size in
+      free(UnsafeMutableRawPointer(mutating: data))
+      Unmanaged<PdfRasterPixelBudget>.fromOpaque(info!).takeRetainedValue().release(size)
+    }) {
+      return provider
+    }
+    owner.release()
+    free(buffer)
+    release(bytes)
+    return nil
+  }
+
+  private func release(_ bytes: Int) {
+    lock.lock()
+    used -= bytes
+    lock.unlock()
+  }
+}
+#endif
 
 /// PDFKit owns selection geometry and handles; this view only presents platform actions.
 private final class PdfSelectionMenu: UIView {
@@ -643,6 +932,10 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     pdfView.addGestureRecognizer(pan)
     NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
     NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: .PDFViewSelectionChanged, object: pdfView)
+#if targetEnvironment(simulator)
+    NotificationCenter.default.addObserver(self, selector: #selector(pdfViewportChanged), name: .PDFViewScaleChanged, object: pdfView)
+    NotificationCenter.default.addObserver(self, selector: #selector(pdfViewportChanged), name: .PDFViewVisiblePagesChanged, object: pdfView)
+#endif
     setDark(false)
   }
 
@@ -671,6 +964,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
       pdfView.clearSelection()
       generation += 1
       opening = false
+#if targetEnvironment(simulator)
+      pdfView.configureRasterCache(continuous: false)
+#endif
       pdfView.document = nil
       rendered.removeAll()
     } else if !uri.isEmpty, pdfView.document == nil {
@@ -689,6 +985,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     opening = true
     generation += 1
     let token = generation
+#if targetEnvironment(simulator)
+    pdfView.configureRasterCache(continuous: false)
+#endif
     pdfView.document = nil
     rendered.removeAll()
     openingQueue.async { [weak self] in
@@ -713,6 +1012,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
           self.pdfView.autoScales = true
           self.setPage(self.requestedPage)
           self.renderMarks()
+#if targetEnvironment(simulator)
+          self.pdfView.prepareVisibleRasters()
+#endif
           self.onPdfEvent(["type": "ready", "pageCount": document.pageCount, "outline": outlineItems(document)])
           self.installing = false
           self.pageChanged()
@@ -764,6 +1066,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
       pdfView.displayDirection = .horizontal
       pdfView.displayMode = .singlePage
     }
+#if targetEnvironment(simulator)
+    pdfView.configureRasterCache(continuous: scroll)
+#endif
   }
 
   func setDark(_ dark: Bool) {
@@ -894,6 +1199,16 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     pdfView.layoutIfNeeded()
     CATransaction.commit()
   }
+
+#if targetEnvironment(simulator)
+  @objc private func pdfViewportChanged() {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { [weak self] in self?.pdfViewportChanged() }
+      return
+    }
+    pdfView.prepareVisibleRasters()
+  }
+#endif
 
   @objc private func pageChanged() {
     guard !installing else { return }
@@ -1037,6 +1352,12 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
 
   @objc private func panned(_ gesture: UIPanGestureRecognizer) {
     if gesture.state == .began || gesture.state == .changed || gesture.state == .ended { lastDrag = CACurrentMediaTime() }
+#if targetEnvironment(simulator)
+    if gesture.state == .began || gesture.state == .changed {
+      let velocity = gesture.velocity(in: pdfView).y
+      pdfView.prepareVisibleRasters(direction: abs(velocity) > 80 ? (velocity < 0 ? 1 : -1) : 0)
+    }
+#endif
   }
 
   public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
