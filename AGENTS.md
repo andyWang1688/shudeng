@@ -35,7 +35,7 @@
 
 ## 构建、数据与临时资源
 
-- iOS 大型构建统一使用 scripts/build-ios-rn.sh [Debug|Release]，固定复用 .build/rn-ios/derived；可用空间不足 **30 GiB** 禁止新增大型构建。
+- 书灯 iOS 编译、归档和打包只在 GitHub 托管 runner 执行。本机只下载、验包、安装和模拟器复测。见[日常操作](docs/agents/ios-simulator.md)。
 - 构建配额、失败清理与重复运行验收遵守[资源规则](docs/agents/resources.md)。清理保留书籍、数据库、密钥、恢复资料、未提交工作及其他会话资源。
 - 涉及 Python 时优先项目虚拟环境，其次用户级环境，最后才考虑系统环境。
 

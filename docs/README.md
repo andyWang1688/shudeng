@@ -12,7 +12,7 @@
 | 业务、数据、迁移或平台接线 | [架构与模块边界](architecture.md) → [开发与验证](agents/development.md) | 所涉模块 README；EPUB 文件通道读[资源合同](architecture/epub-resources.md)，连续跨章引擎与多文档接线读 [reader-web](../packages/reader-web/README.md)，选择背景读[研究](archive/research/2026-11-09-continuous-epub-scroll.md)。 |
 | 阅读 Agent、RAG、上下文或 AI 配置 | [Agent 开发契约](architecture/reading-agent.md) | 按契约加载项目 LangChain 技能，核对对应的[验收记录](validation/README.md)。 |
 | 页面、组件、交互或视觉 Demo | [跨端界面设计规范](design/ui-development-standard.md) | [Demo 运行与边界](../apps/mobile/src/ui/visual-demo/README.md)、[组件复用盘点](archive/research/2026-11-09-component-reuse-audit.md)，平台官方规则按当前主题查询。 |
-| 构建、清理或发布 | [资源规则](agents/resources.md)，发布再读[发布流程](agents/release.md) | [版本记录](releases/)与 delivery 中对应交付材料。 |
+| 构建、清理或发布 | [云端 iOS 构建与本机复测](agents/ios-simulator.md)及[资源规则](agents/resources.md) | 发布再读[发布流程](agents/release.md)与对应的[版本记录](releases/)。 |
 
 根 [AGENTS.md](../AGENTS.md)是协作入口。[文档维护规范](agents/documentation.md)说明术语、规格、ADR 与历史资料的分工；操作 GitHub 任务读 [Issue 约定](agents/issue-tracker.md)，分诊再读[标签](agents/triage-labels.md)。
 

@@ -24,10 +24,10 @@
 | 目的 | 入口 |
 | --- | --- |
 | RN 开发服务 | `pnpm --filter @shudeng/mobile start` |
-| 独立视觉 Demo | `pnpm --filter @shudeng/mobile demo:ios`；[运行说明](../../apps/mobile/src/ui/visual-demo/README.md) |
+| 独立视觉 Demo | [现有提案与运行边界](../../apps/mobile/src/ui/visual-demo/README.md)。 |
 | 类型检查 | `pnpm typecheck`，可按受影响包定向选择。 |
 | 现有测试 | `pnpm test`，或 `pnpm --filter @shudeng/core test`、`pnpm --filter @shudeng/mobile test`、`pnpm --filter @shudeng/reader-web test`。 |
-| 资源端口与 iOS 构建 | `scripts/test-epub-resources.sh`；`scripts/build-ios-rn.sh Release`，先满足资源规则。 |
+| iOS 构建与模拟器复测 | [GitHub Actions 触发及本机安装步骤](ios-simulator.md)。涉及 iOS 编译的原生测试也走托管 runner。 |
 
 reader-web 修改后按[模块说明](../../packages/reader-web/README.md)重新生成，不手改 readerWebHtml/readerFixtures。原生能力通过模块与 Expo 插件维护，不直接修改可再生 Pods/prebuild 输出；依赖补丁由工作区配置声明并保留升级回归方法。
 

@@ -1,6 +1,6 @@
 # 构建、磁盘与临时资源
 
-构建使用 scripts/build-ios-rn.sh [Debug|Release]；历史清理使用 scripts/prune-project-artifacts.sh。参数与当前行为先读脚本，以下为必须保留的边界。
+书灯 iOS 编译、归档和打包只在 GitHub 托管 runner 执行。日常入口与本机复测见[云端 iOS 构建](ios-simulator.md)。历史磁盘清理使用 `scripts/prune-project-artifacts.sh`。
 
 ## 构建合同
 
@@ -8,9 +8,7 @@
 - 默认 .build 总量上限 20 GiB、artifact 上限 3 GiB，模拟器与真机分别按配置只留最新 app。临时目录通过 EXIT/INT/TERM 回收；失败或未完成产物不晋级 artifact。
 - 修改构建/清理脚本时，验证连续两轮与失败清理，确认空间不随轮数增长；中断路径共享 trap 时检查该接缝。过去的验收数字不能当本次通过证据。
 
-默认构建模拟器；真机构建使用 `IOS_DEVICE_UDID=<UDID> IOS_DEVELOPMENT_TEAM=<TEAM> KEEP_ARTIFACT=1 scripts/build-ios-rn.sh Release`，需要 Xcode 已登录对应开发团队。脚本使用设备目标与自动签名，产物名为 `Release-iphoneos-<时间戳>/app.app`；默认模拟器产物名保持不变。`latest.app` 指向最近保留的产物，安装前仍需核对目标平台、签名和授权有效期。开发签名安装不等于正式分发，不能承诺长期可启动。
-
-手机未连接时，可用 `IOS_DEVICE_BUILD=1 IOS_DEVELOPMENT_TEAM=<TEAM> scripts/build-ios-rn.sh Release` 为通用 iPhone 目标构建，不安装。真机构建会更新应用资源签名，签名校验通过后才保留产物；安装前还要验证描述文件包含目标手机且未过期。指定 `IOS_DEVICE_UDID` 时仍使用该设备作为构建目标。
+模拟器流水线的 Release 步骤设置 `IOS_BUILD_JOBS=4`。以构建日志中实际 `xcodebuild` 调用的 `-jobs 4` 为准。提高并发前先在项目群说明。真机签名、打包和安装等用户确认模拟器版本满意后另行安排。
 
 ## 清理合同
 
