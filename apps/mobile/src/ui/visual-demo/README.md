@@ -6,7 +6,7 @@
 
 ## 当前“我的”页面提案（2026-11-10，已认可大体方向）
 
-运行 `pnpm --filter @shudeng/mobile demo:ios profile`，在 Small 的“书灯·UI → 我的”查看。依据是已确认的[内容分组](../../../../../docs/product-scope.md#我的与设置)，不改变正式设置页面。顶层为书架、对话、我的；首页将 AI 服务、助手指令、离线语义资料放在“AI 与助手”组，关于放在“通用”组，不增加设置中转页或未来报告占位。用户认可大体布局后，当前已移除外部工具和独立 AI 发送说明入口；正式服务配置时的告知与已有 MCP 数据继续保留。
+本次提案的历史入口是 Small 的“书灯·UI → 我的”。依据是已确认的[内容分组](../../../../../docs/product-scope.md#我的与设置)，不改变正式设置页面。顶层为书架、对话、我的；首页将 AI 服务、助手指令、离线语义资料放在“AI 与助手”组，关于放在“通用”组，不增加设置中转页或未来报告占位。用户认可大体布局后，当前已移除外部工具和独立 AI 发送说明入口；正式服务配置时的告知与已有 MCP 数据继续保留。
 
 - AI 服务列表沿用内存示例：点选使用、铅笔编辑；保存非当前项不切换服务，删除当前项保持未选择。联网仍在服务详情。具体选择、编辑及保存交互仍是提案。
 - iOS 服务编辑弹层使用 Expo UI 的 NavigationStack / Toolbar：左侧关闭、右侧确认圆钮，保留取消与保存的可访问名称；高级设置仅显示返回。系统处理标题、按钮间距与材质，表单仍由 RN 承载。其他端沿用原 Header 作为预览。关闭脏表单的确认与保存校验保持原逻辑；新工具栏已显示并检查高级设置往返，确认/取消的实际点击与保存尚未完成设备验证，见[记录](../../../../../docs/validation/2026-11-10/profile-demo.md)。
@@ -18,13 +18,7 @@
 
 ## 运行
 
-在仓库根目录运行：
-
-    pnpm --filter @shudeng/mobile demo:ios
-
-可在命令末尾添加 shelf、notes、conversations、profile、reader 或 assistant，直接打开对应预览。默认 Small 模拟器；通过 IOS_SIMULATOR_UDID 指定其他已经启动的模拟器。
-
-脚本复用最近一次 Release 原生包，只打包独立 JavaScript 入口。模拟器里安装为“书灯·UI”，bundle ID 为 dev.shudeng.visualdemo。依赖的原生包缺失时，先运行 scripts/build-ios-rn.sh Release。
+旧 Demo 脚本曾复用 Release 原生包并重新打包独立 JavaScript 入口，应用名为“书灯·UI”，bundle ID 为 dev.shudeng.visualdemo。当前托管流水线只提供正式应用的模拟器包，本机复测使用[云端产物](../../../../../docs/agents/ios-simulator.md)。
 
 ## 样稿边界
 

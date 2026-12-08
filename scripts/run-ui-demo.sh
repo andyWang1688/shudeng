@@ -2,6 +2,10 @@
 # UI prototype: bundle JS into a separate simulator app, reusing the last native build.
 # No product router, database or AI is loaded. No Xcode/CocoaPods build is performed.
 set -Eeuo pipefail
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != macOS ]]; then
+  echo '书灯 iOS Demo 仅在 GitHub 托管的 macOS runner 打包。目前的 Actions 入口提供正式应用模拟器包。' >&2
+  exit 2
+fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE="$ROOT/.build/rn-ios/derived/Build/Products/Release-iphonesimulator/app.app"
 DEMO="$ROOT/.build/ui-demo"

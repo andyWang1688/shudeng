@@ -1,0 +1,205 @@
+name: iOS Simulator package
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Full commit SHA to build (leave blank to build the selected ref)
+        type: string
+        required: false
+  # Bootstrap the new workflow through the same-repository draft PR.
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'andyWang1688/issue-69-cloud-ios')
+    runs-on: xcode-27
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      EXPO_NO_DOTENV: '1'
+
+    steps:
+      - name: Choose source commit
+        id: source
+        env:
+          SELECTED_SHA: ${{ inputs.commit_sha }}
+          DEFAULT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          sha="${SELECTED_SHA:-$DEFAULT_SHA}"
+          if [[ ! "$sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo 'Enter the full 40-character commit SHA.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the selected source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - name: Check runner and toolchain
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          node --version
+          pnpm --version
+          ruby --version
+          test "$(pod --version)" = 1.17.0
+          pod --version
+          df -h .
+          df -Pk . | awk 'NR==2 {exit !($4 >= 30 * 1024 * 1024)}' || {
+            echo 'The runner needs at least 30 GiB free before installing dependencies.' >&2
+            exit 1
+          }
+          simulator=$(xcrun simctl list devices available -j | jq -er '
+            [.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"][]?
+              | select(.deviceTypeIdentifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17")][0].udid')
+          printf 'IOS_SIMULATOR_UDID=%s\n' "$simulator" >> "$GITHUB_ENV"
+
+      - name: Restore locked dependencies and generate the iOS workspace
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @shudeng/mobile exec expo prebuild --platform ios --no-install
+          # Older compatible source commits can use the workflow's verified lock.
+          if [[ -f apps/mobile/Podfile.lock ]]; then
+            cp apps/mobile/Podfile.lock apps/mobile/ios/Podfile.lock
+          else
+            git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+            git show 'FETCH_HEAD:apps/mobile/Podfile.lock' > apps/mobile/ios/Podfile.lock
+          fi
+          # The CocoaPods archive host has a broken TLS certificate. Seed an
+          # isolated cache from Microsoft's official package of the same version.
+          work=$(mktemp -d "$RUNNER_TEMP/onnxruntime.XXXXXXXX")
+          export CP_CACHE_DIR="$RUNNER_TEMP/cocoapods"
+          cache="$CP_CACHE_DIR/Pods"
+          pod_dir="$cache/Release/onnxruntime-c/1.30.0-36ca0"
+          spec_dir="$cache/Specs/Release/onnxruntime-c"
+          mkdir -p "$pod_dir/Headers" "$spec_dir"
+          printf '%s' 1.17.0 > "$cache/VERSION"
+          curl -fsSL --retry 2 -o "$work/runtime.nupkg" \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg
+          printf '%s  %s\n' 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2 \
+            "$work/runtime.nupkg" | shasum -a 256 -c
+          curl -fsSL --retry 2 -o "$spec_dir/1.30.0-36ca0.podspec.json" \
+            https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/1.30.0/onnxruntime-c.podspec.json
+          printf '%s  %s\n' 36ca0f2cdbc89c6b330ec5287c3faf5ca6ed394d \
+            "$spec_dir/1.30.0-36ca0.podspec.json" | shasum -a 1 -c
+          unzip -p "$work/runtime.nupkg" runtimes/ios/native/onnxruntime.xcframework.zip > "$work/framework.zip"
+          ditto -x -k "$work/framework.zip" "$pod_dir"
+          cp "$pod_dir/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/"*.h "$pod_dir/Headers/"
+          unzip -p "$work/runtime.nupkg" LICENSE > "$pod_dir/LICENSE"
+          unzip -p "$work/runtime.nupkg" ThirdPartyNotices.txt > "$RUNNER_TEMP/onnxruntime-notices.txt"
+          rm -rf "$work"
+          cd apps/mobile/ios
+          pod install --deployment
+
+      - name: Build Release for iOS Simulator
+        env:
+          IOS_BUILD_JOBS: '4'
+          BUILD_ENTRY_SHA: ${{ github.event.pull_request.head.sha || github.workflow_sha }}
+        run: |
+          build_script=scripts/build-ios-rn.sh
+          if [[ "$BUILD_ENTRY_SHA" != "$(git rev-parse HEAD)" ]]; then
+            # Older source can use the current build entry without changing its checkout.
+            git fetch --depth=1 origin "$BUILD_ENTRY_SHA"
+            build_script=$(mktemp scripts/.build-ios-rn.XXXXXXXX)
+            trap 'unlink "$build_script"' EXIT
+            git show 'FETCH_HEAD:scripts/build-ios-rn.sh' > "$build_script"
+          fi
+          export SOURCEMAP_FILE="$RUNNER_TEMP/shudeng-metro.map"
+          bash "$build_script" Release
+
+      - name: Package and verify the simulator app
+        id: package
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          package="$RUNNER_TEMP/shudeng-package"
+          mkdir -p "$package"
+          app="$RUNNER_TEMP/Shudeng.app"
+          ditto .build/rn-ios/derived/Build/Products/Release-iphonesimulator/app.app "$app"
+          test -s "$app/main.jsbundle"
+          node scripts/package-rn-notices.mjs "$app" "$RUNNER_TEMP/shudeng-metro.map"
+          node scripts/package-rn-notices.mjs --check "$app"
+          cp "$RUNNER_TEMP/onnxruntime-notices.txt" "$app/ONNXRuntime-NuGet-ThirdPartyNotices.txt"
+          excluded=$(find "$app" \( -iname '*OpenDyslexic*.otf' -o -iname '*.epub' -o -iname '*.pdf' \
+            -o -iname '*.sqlite*' -o -iname '*.db' \
+            -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.pem' -o -iname '*.key' \
+            -o -iname '*.mobileprovision' -o -iname '*.provisionprofile' -o -iname '.env*' \) -print)
+          if [[ -n "$excluded" ]]; then
+            printf 'Unexpected asset in the app:\n%s\n' "$excluded" >&2
+            exit 1
+          fi
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+          minimum_ios=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          xcrun vtool -arch arm64 -show-build "$app/$executable" | grep 'platform IOSSIMULATOR'
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+
+          name="Shudeng-ios-simulator-$SOURCE_SHA"
+          zip="$name.zip"
+          ditto -c -k --keepParent "$app" "$package/$zip"
+          cd "$package"
+          unzip -tq "$zip"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg commit "$SOURCE_SHA" --arg workflow "$GITHUB_WORKFLOW_SHA" \
+            --arg run "$run_url" --arg image "$ImageVersion" --arg xcode "$(xcodebuild -version | paste -sd ' ' -)" \
+            --arg sdk "$(xcrun --sdk iphonesimulator --show-sdk-version)" --arg node "$(node --version)" \
+            --arg pnpm "$(pnpm --version)" --arg pods "$(pod --version)" --arg bundle "$bundle_id" \
+            --arg minimum "$minimum_ios" --arg zip "$zip" \
+            --arg pods_sha "$(shasum -a 256 "$GITHUB_WORKSPACE/apps/mobile/ios/Podfile.lock" | cut -d ' ' -f 1)" \
+            '{source_commit: $commit, workflow_commit: $workflow, run: $run,
+              runner_image: $image, xcode: $xcode, simulator_sdk: $sdk, node: $node, pnpm: $pnpm,
+              cocoapods: $pods, podfile_lock_sha256: $pods_sha, bundle_id: $bundle,
+              minimum_ios: $minimum, archive: $zip,
+              onnxruntime: {source: "Microsoft.ML.OnnxRuntime 1.30.0 (NuGet)",
+                            sha256: "30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2"}}' > build-manifest.json
+          {
+            printf '# 安装书灯 iOS 模拟器包\n\n'
+            printf '源码提交为 `%s`。需要 Apple Silicon Mac、Xcode 和 iOS 模拟器。最低构建目标为 iOS %s。\n\n' "$SOURCE_SHA" "$minimum_ios"
+            printf '1. 下载并解开 Actions 的 artifact，在产物目录运行 `shasum -a 256 -c SHA256SUMS.txt`。\n'
+            printf '2. 运行 `ditto -x -k %s .`。\n' "$zip"
+            printf '3. 打开一个模拟器，用 `xcrun simctl list devices booted` 查它的 UDID。\n'
+            printf '4. 运行 `xcrun simctl install <UDID> ./Shudeng.app`。覆盖安装保留已有数据。\n'
+            printf '5. 运行 `xcrun simctl launch <UDID> %s`。\n' "$bundle_id"
+          } > INSTALL.md
+          shasum -a 256 "$zip" build-manifest.json INSTALL.md > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          printf 'name=%s\npath=%s\n' "$name" "$package" >> "$GITHUB_OUTPUT"
+          printf '### iOS Simulator package\n\n- Source commit: `%s`\n- Artifact: `%s` (3 days)\n' \
+            "$SOURCE_SHA" "$name" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the simulator package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

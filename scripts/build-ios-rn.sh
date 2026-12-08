@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # 书灯 RN/Expo iOS 构建入口：固定复用 .build，失败/中断清理临时产物，限制常驻构建上限。
 # 用法：scripts/build-ios-rn.sh [Debug|Release] [--no-build]
-# 真机：IOS_DEVICE_UDID=<UDID> IOS_DEVELOPMENT_TEAM=<TEAM> scripts/build-ios-rn.sh Release
+# 可选 IOS_BUILD_JOBS=4 限制 xcodebuild 并发操作数。
 set -Eeuo pipefail
+
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != macOS ]]; then
+  echo '书灯 iOS 只在 GitHub 托管的 macOS runner 构建。请运行 Actions → iOS Simulator package。' >&2
+  exit 2
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${1:-Release}"
@@ -11,6 +16,14 @@ if [[ "$CONFIG" != "Debug" && "$CONFIG" != "Release" ]]; then
   exit 2
 fi
 NO_BUILD="${2:-}"
+JOBS_ARGS=()
+if [[ ${IOS_BUILD_JOBS+x} ]]; then
+  if [[ ! "$IOS_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "IOS_BUILD_JOBS must be a positive integer" >&2
+    exit 2
+  fi
+  JOBS_ARGS=(-jobs "$IOS_BUILD_JOBS")
+fi
 BUILD_ROOT="$ROOT/.build"
 BUILD_DIR="$BUILD_ROOT/rn-ios"
 DERIVED="$BUILD_DIR/derived"
@@ -85,15 +98,21 @@ if [[ "$SDK" == iphoneos ]]; then
   rm -f "$APP/_CodeSignature/CodeResources"
 fi
 cd "$ROOT/apps/mobile/ios"
-xcodebuild \
-  -workspace app.xcworkspace \
-  -scheme app \
-  -configuration "$CONFIG" \
-  -sdk "$SDK" \
-  -destination "$DESTINATION" \
-  -derivedDataPath "$DERIVED" \
-  ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
+XCODEBUILD=(xcodebuild
+  -workspace app.xcworkspace
+  -scheme app
+  -configuration "$CONFIG"
+  -sdk "$SDK"
+  -destination "$DESTINATION"
+  -derivedDataPath "$DERIVED"
+  ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"}
+  ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"}
   build
+)
+printf '[build-ios-rn] argv:'
+printf ' %q' "${XCODEBUILD[@]}"
+printf '\n'
+"${XCODEBUILD[@]}"
 
 if [[ ! -d "$APP" ]]; then
   log "构建成功但找不到 app.app" >&2
