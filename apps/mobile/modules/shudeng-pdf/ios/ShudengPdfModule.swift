@@ -535,10 +535,11 @@ private final class ImmersivePdfView: PDFView {
     rasterTimer?.invalidate()
     rasterTimer = nil
     lastViewport = nil
-    fitDiagnostics?.reset()
+    fitDiagnostics?.reset(session: rasterCache.session)
     rasterCache.close()
     guard continuous, let document, let url = document.documentURL else { return }
     if cachedDrawing { rasterCache.open(document, url: url) }
+    if cachedDrawing && rasterCache.phaseEnabled { fitDiagnostics?.enablePhaseTrace(session: rasterCache.session) }
     guard cachedDrawing || viewportTrace || fitDiagnostics != nil else { return }
     let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
       self?.prepareVisibleRasters()
@@ -571,22 +572,36 @@ private final class ImmersivePdfView: PDFView {
   }
 
   override func draw(_ page: PDFPage, to context: CGContext) {
-    let fitSample = fitDiagnostics?.sample(page: page, context: context)
+    let phasePage = cachedDrawing && rasterCache.phaseEnabled
+      && page.pageRef?.pageNumber == PdfFitDiagnostics.pageIndex + 1
+    let callback = phasePage ? fitDiagnostics?.beginPhaseDraw(session: rasterCache.session) : nil
+    if let callback {
+      rasterCache.tracePhase(callback, "enter", details: "arrival=\(callback.arrival)")
+    }
+    let fitSample = !phasePage || callback != nil
+      ? fitDiagnostics?.sample(page: page, context: context, callback: callback) : nil
     if cachedDrawing, let document = page.document, let ref = page.pageRef {
       let crop = page.bounds(for: .cropBox)
-      if page.rotation == 0, crop.origin == .zero, page.annotations.isEmpty,
-         rasterCache.draw(document: document, index: ref.pageNumber - 1, crop: crop,
-                          in: context, fitSample: fitSample) {
-        return
+      if page.rotation == 0, crop.origin == .zero, page.annotations.isEmpty {
+        if rasterCache.draw(document: document, index: ref.pageNumber - 1, crop: crop,
+                            in: context, fitSample: fitSample, callback: callback) { return }
+      } else if callback != nil {
+        rasterCache.tracePhase(callback, "borrow=pageIneligible",
+                               details: "rotation=\(page.rotation) cropOrigin=\(crop.origin) annotated=\(!page.annotations.isEmpty)")
       }
+    } else {
+      rasterCache.tracePhase(callback, "borrow=noDocumentOrPageRef")
     }
-    if let fitSample {
-      let generation = cachedDrawing ? rasterCache.diagnosticGeneration : "unavailable"
-      fitSample.log(mode: cachedDrawing ? "B" : "A", branch: "native", generation: generation,
-                    job: "unavailable", contextHint: context.interpolationQuality,
-                    appliedHint: nil, source: "density=unavailable size=unavailable")
+    let nativeSampleState = fitSample.map { _ in
+      (cachedDrawing ? rasterCache.diagnosticGeneration : "unavailable", context.interpolationQuality)
     }
     super.draw(page, to: context)
+    rasterCache.tracePhase(callback, "draw branch=native")
+    if let fitSample, let (generation, hint) = nativeSampleState {
+      fitSample.log(mode: cachedDrawing ? "B" : "A", branch: "native", generation: generation,
+                    job: "unavailable", contextHint: hint,
+                    appliedHint: nil, source: "density=unavailable size=unavailable")
+    }
   }
 
   deinit { rasterTimer?.invalidate() }
@@ -607,6 +622,21 @@ private final class PdfFitDiagnostics {
   private var windowStart: CFTimeInterval = 0
   private var sampleCount = 0
   private var sampleID: UInt64 = 0
+  private var viewportStatus = "unset"
+  private var phaseTrace = false
+  private var phaseDrawCount: UInt64 = 0
+  private static let phaseDrawLimit: UInt64 = 64
+
+  struct Callback {
+    let id: String
+    let session: String
+    let arrival: CFTimeInterval
+
+    func log(_ event: String, _ details: String = "") {
+      NSLog("ShudengPDF phaseDraw cb=%@ session=%@ t=%f page=70 %@ %@",
+            id, session, CACurrentMediaTime(), event, details)
+    }
+  }
 
   private struct Viewport {
     let document: ObjectIdentifier
@@ -622,12 +652,6 @@ private final class PdfFitDiagnostics {
     let crop: String
     let clip: String
 
-    func phase(_ event: String, job: Int?, generation: Int, details: String = "") {
-      let jobID = job.map { String($0) } ?? "unavailable"
-      NSLog("ShudengPDF fit sample=%@ time=%f page=70 phase=%@ job=%@ generation=%d %@",
-            id, time, event, jobID, generation, details)
-    }
-
     func log(mode: String, branch: String, generation: String, job: String,
              contextHint: CGInterpolationQuality, appliedHint: CGInterpolationQuality?, source: String) {
       let prefix = "ShudengPDF fit sample=\(id) time=\(time) page=70 mode=\(mode) branch=\(branch) job=\(job) generation=\(generation)"
@@ -640,10 +664,50 @@ private final class PdfFitDiagnostics {
     }
   }
 
-  func reset() {
+  func reset(session: String) {
     lock.lock()
+    let wasTracing = phaseTrace
+    let count = phaseDrawCount
     viewport = nil
+    viewportStatus = "unset"
+    phaseTrace = false
     lock.unlock()
+    if wasTracing { logTraceState("disabled", count: count, session: session) }
+  }
+
+  func enablePhaseTrace(session: String) {
+    lock.lock()
+    phaseTrace = true
+    let count = phaseDrawCount
+    lock.unlock()
+    logTraceState("enabled", count: count, session: session)
+  }
+
+  private func logTraceState(_ state: String, count: UInt64, session: String) {
+    let kept = min(count, Self.phaseDrawLimit)
+    NSLog("ShudengPDF phaseDraw view=%@ session=%@ t=%f page=70 trace=%@ seen=%@ dropped=%@ limit=%@",
+          traceID, session, CACurrentMediaTime(), state, String(count), String(count - kept), String(Self.phaseDrawLimit))
+  }
+
+  func beginPhaseDraw(session: String) -> Callback? {
+    let arrival = CACurrentMediaTime()
+    lock.lock()
+    guard phaseTrace else {
+      lock.unlock()
+      return nil
+    }
+    phaseDrawCount += 1
+    let sequence = phaseDrawCount
+    lock.unlock()
+    let limit = Self.phaseDrawLimit
+    if sequence <= limit { return Callback(id: "\(traceID)/p\(sequence)", session: session, arrival: arrival) }
+    let dropped = sequence - limit
+    // Report the first lost callback and then cumulative powers of two, including if no later draw is retained.
+    if (dropped & (dropped - 1)) == 0 {
+      Callback(id: "\(traceID)/p\(sequence)", session: session, arrival: arrival)
+        .log("traceDropped", "first=\(limit + 1) through=\(sequence) totalAtLeast=\(dropped) arrival=\(arrival)")
+    }
+    return nil
   }
 
   func update(view: PDFView, window: UIWindow, document: PDFDocument, page: PDFPage, index: Int) -> Bool {
@@ -653,9 +717,17 @@ private final class PdfFitDiagnostics {
     let scale = screen.scale
     let size = screen.coordinateSpace.bounds.size
     var next: Viewport?
-    if index == Self.pageIndex, abs(view.scaleFactor - 0.6303) <= 0.006,
-       abs(anchor.y - 420.4) <= 5, abs(anchor.x - page.bounds(for: .cropBox).midX) <= 5,
-       abs(size.width * scale - 750) < 1, abs(size.height * scale - 1334) < 1 {
+    let viewportStatus: String
+    if index != Self.pageIndex {
+      viewportStatus = "centerPage"
+    } else if !(abs(view.scaleFactor - 0.6303) <= 0.006) {
+      viewportStatus = "scale"
+    } else if !(abs(anchor.y - 420.4) <= 5) || !(abs(anchor.x - page.bounds(for: .cropBox).midX) <= 5) {
+      viewportStatus = "anchor"
+    } else if !(abs(size.width * scale - 750) < 1) || !(abs(size.height * scale - 1334) < 1) {
+      viewportStatus = "screen"
+    } else {
+      viewportStatus = "fit"
       let transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
       let windowROI = screen.coordinateSpace.convert(Self.roiPixels.applying(transform), to: window)
       let pageROI = view.convert(view.convert(windowROI, from: window), to: page)
@@ -668,17 +740,33 @@ private final class PdfFitDiagnostics {
     }
     lock.lock()
     viewport = next
+    self.viewportStatus = viewportStatus
     lock.unlock()
     return next != nil
   }
 
-  func sample(page: PDFPage, context: CGContext) -> Sample? {
-    guard page.pageRef?.pageNumber == Self.pageIndex + 1, let document = page.document else { return nil }
+  func sample(page: PDFPage, context: CGContext, callback: Callback?) -> Sample? {
+    guard page.pageRef?.pageNumber == Self.pageIndex + 1, let document = page.document else {
+      callback?.log("sample=pageOrDocument")
+      return nil
+    }
     let time = CACurrentMediaTime()
     let clip = context.boundingBoxOfClipPath
     lock.lock()
-    guard let viewport, viewport.document == ObjectIdentifier(document), clip.intersects(viewport.roi) else {
+    guard let viewport else {
+      let status = viewportStatus
       lock.unlock()
+      callback?.log("sample=viewport", "reason=\(status)")
+      return nil
+    }
+    guard viewport.document == ObjectIdentifier(document) else {
+      lock.unlock()
+      callback?.log("sample=documentMismatch")
+      return nil
+    }
+    guard clip.intersects(viewport.roi) else {
+      lock.unlock()
+      callback?.log("sample=clipOutsideROI", "clip=\(clip)")
       return nil
     }
     if time - windowStart >= 1 {
@@ -687,12 +775,14 @@ private final class PdfFitDiagnostics {
     }
     guard sampleCount < 8 else {
       lock.unlock()
+      callback?.log("sample=rateLimit")
       return nil
     }
     sampleCount += 1
     sampleID &+= 1
-    let id = "\(traceID)/\(sampleID)"
+    let id = callback?.id ?? "\(traceID)/\(sampleID)"
     lock.unlock()
+    callback?.log("sample=kept")
 
     let device = context.userSpaceToDeviceSpaceTransform
     let crop = page.bounds(for: .cropBox)
@@ -762,7 +852,7 @@ private final class PdfContinuousRasterCache {
   private struct PhaseRequest {
     let id: Int
     let alignment: PdfDevicePixelAlignment
-    let sample: PdfFitDiagnostics.Sample?
+    let callback: PdfFitDiagnostics.Callback?
   }
 
   private struct Raster {
@@ -776,12 +866,12 @@ private final class PdfContinuousRasterCache {
   private let fitDensity = UserDefaults.standard.string(forKey: "ShudengPDFFitDensity")
   private let fitInterpolation = UserDefaults.standard.string(forKey: "ShudengPDFFitInterpolation")
   private let fitPhase = UserDefaults.standard.bool(forKey: "ShudengPDFFitPixelPhase")
-  private var phaseEnabled: Bool {
+  var phaseEnabled: Bool {
     fitDiagnostics && fitPhase && fitDensity != "device" && fitInterpolation != "none" && fitInterpolation != "inherit"
   }
   private let lock = NSLock()
   private let trace = UserDefaults.standard.bool(forKey: "ShudengPDFRasterTrace")
-  private let session = UUID().uuidString
+  let session = UUID().uuidString
   private var owner: ObjectIdentifier?
   private var url: URL?
   private var generation = 0
@@ -859,6 +949,7 @@ private final class PdfContinuousRasterCache {
 
   private func invalidate(_ reason: String) {
     generation += 1
+    logPhaseLocked(phaseRequest?.callback, "phase=invalidate", details: "reason=\(reason)")
     reported.removeAll()
     phaseRequest = nil
     phaseRaster = nil
@@ -882,16 +973,35 @@ private final class PdfContinuousRasterCache {
     isFitComparison(index) && fitDensity == "device" ? 1 : Self.sampling
   }
 
+  func tracePhase(_ callback: PdfFitDiagnostics.Callback?, _ event: String, details: String = "") {
+    guard let callback else { return }
+    lock.lock()
+    logPhaseLocked(callback, event, details: details)
+    lock.unlock()
+  }
+
+  private func logPhaseLocked(_ callback: PdfFitDiagnostics.Callback?, _ event: String,
+                              details: @autoclosure () -> String = "") {
+    guard let callback else { return }
+    let request = phaseRequest.map { String($0.id) } ?? "none"
+    callback.log(event, "gen=\(generation) req=\(request) \(details())")
+  }
+
   func draw(document: PDFDocument, index: Int, crop: CGRect, in context: CGContext,
-            fitSample: PdfFitDiagnostics.Sample?) -> Bool {
+            fitSample: PdfFitDiagnostics.Sample?, callback: PdfFitDiagnostics.Callback?) -> Bool {
     let transform = context.userSpaceToDeviceSpaceTransform
     let xScale = hypot(transform.a, transform.b)
     let yScale = hypot(transform.c, transform.d)
     lock.lock()
     defer { lock.unlock() }
     if phaseEnabled && index == PdfFitDiagnostics.pageIndex {
-      guard let phaseScale, owner == ObjectIdentifier(document) else { return false }
-      return drawPhaseLocked(crop: crop, transform: transform, scale: phaseScale, context: context, sample: fitSample)
+      guard let phaseScale, owner == ObjectIdentifier(document) else {
+        logPhaseLocked(callback, "borrow=contextIneligible",
+                       details: "hasScale=\(phaseScale != nil) ownerMatch=\(owner == ObjectIdentifier(document))")
+        return false
+      }
+      return drawPhaseLocked(crop: crop, transform: transform, scale: phaseScale, context: context,
+                             sample: fitSample, callback: callback)
     }
     let sampling = sampling(for: index)
     // Serialize borrowing and submission with invalidation. PDFKit can keep its own tiles.
@@ -933,30 +1043,38 @@ private final class PdfContinuousRasterCache {
   }
 
   private func drawPhaseLocked(crop: CGRect, transform: CGAffineTransform, scale: CGFloat, context: CGContext,
-                               sample: PdfFitDiagnostics.Sample?) -> Bool {
+                               sample: PdfFitDiagnostics.Sample?, callback: PdfFitDiagnostics.Callback?) -> Bool {
+    logPhaseLocked(callback, "targetMatrix",
+                   details: "a=\(transform.a) b=\(transform.b) c=\(transform.c) d=\(transform.d)")
+    logPhaseLocked(callback, "targetOrigin", details: "x=\(transform.tx) y=\(transform.ty) expected=\(scale)")
     guard abs(abs(transform.a) - scale) < 0.01, abs(abs(transform.d) - scale) < 0.01,
           let alignment = PdfDevicePixelAlignment(crop: crop, transform: transform) else {
+      logPhaseLocked(callback, "borrow=matrixUnsupported")
       phaseRequest = nil
       phaseRaster = nil
       phaseAttempted = false
-      sample?.phase("fallback", job: nil, generation: generation, details: "reason=matrix")
       return false
     }
     if phaseRequest?.alignment != alignment {
+      if let callback, let previous = phaseRequest?.alignment {
+        logPhaseLocked(callback, "keyMismatch",
+                       details: "crop=\(previous.crop != alignment.crop) axes=\(previous.axes != alignment.axes) "
+                         + "phase=\(previous.phase != alignment.phase) box=\(previous.pixels != alignment.pixels)")
+      }
       nextJobID += 1
-      phaseRequest = PhaseRequest(id: nextJobID, alignment: alignment, sample: sample)
+      phaseRequest = PhaseRequest(id: nextJobID, alignment: alignment, callback: callback)
       phaseRaster = nil
       phaseAttempted = false
       let origin = CGPoint(x: floor(transform.tx), y: floor(transform.ty))
       let deviceBox = alignment.pixels.offsetBy(dx: origin.x, dy: origin.y)
-      sample?.phase("request", job: nextJobID, generation: generation,
-                    details: "box=\(deviceBox) phase=\(alignment.phase) dst=\(alignment.destination)")
+      logPhaseLocked(callback, "phase=request", details: "box=\(deviceBox) phase=\(alignment.phase)")
       startLocked()
     }
     guard let raster = phaseRaster else {
-      sample?.phase("fallback", job: phaseRequest?.id, generation: generation, details: "reason=noRaster")
+      logPhaseLocked(callback, "borrow=noRaster")
       return false
     }
+    logPhaseLocked(callback, "borrow=matched", details: "job=\(raster.job.id) built=\(raster.job.generation)")
     let hint = context.interpolationQuality
     context.saveGState()
     // Intersect with the existing tile clip. Draw the rounded bounds back without squeezing them into crop.
@@ -964,11 +1082,13 @@ private final class PdfContinuousRasterCache {
     context.interpolationQuality = .medium
     context.draw(raster.image, in: alignment.destination)
     context.restoreGState()
+    logPhaseLocked(callback, "phase=hit draw branch=phaseCache", details: "job=\(raster.job.id) dst=\(alignment.destination)")
+    logPhaseLocked(callback, "source",
+                   details: "size=\(raster.image.width)x\(raster.image.height) stride=\(raster.image.bytesPerRow) hint=medium")
+    logPhaseLocked(callback, "sourceGeometry", details: "phase=\(alignment.phase) transform=\(alignment.sourceTransform)")
     if let sample {
       let image = raster.image
       let density = CGSize(width: abs(alignment.axes.width), height: abs(alignment.axes.height))
-      sample.phase("hit", job: raster.job.id, generation: generation,
-                   details: "phase=\(alignment.phase) srcTransform=\(alignment.sourceTransform)")
       sample.log(mode: "B", branch: "phaseCache", generation: "\(generation)", job: "\(raster.job.id)",
                  contextHint: hint, appliedHint: .medium,
                  source: "size=\(image.width)x\(image.height) stride=\(image.bytesPerRow) density=\(density) dst=\(alignment.destination)")
@@ -1017,11 +1137,11 @@ private final class PdfContinuousRasterCache {
     if let phase {
       guard generation == job.generation, phaseRequest?.id == job.id, let image else {
         let failure = generation == job.generation && phaseRequest?.id == job.id ? reason : "stale"
-        phase.sample?.phase("reject", job: job.id, generation: job.generation, details: "reason=\(failure) current=\(generation)")
+        logPhaseLocked(phase.callback, "phase=reject", details: "job=\(job.id) built=\(job.generation) reason=\(failure)")
         return
       }
       phaseRaster = Raster(job: job, image: image)
-      phase.sample?.phase("accept", job: job.id, generation: job.generation)
+      logPhaseLocked(phase.callback, "phase=accept", details: "job=\(job.id) built=\(job.generation)")
       return
     }
     guard generation == job.generation, let image else {
