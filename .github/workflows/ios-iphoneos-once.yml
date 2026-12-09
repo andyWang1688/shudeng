@@ -1,8 +1,8 @@
-name: Shudeng v0.5.18 unsigned iPhone build
+name: Shudeng v0.5.18 unsigned iPhone build (one retry)
 
 on:
   push:
-    branches: [codex/shudeng-v0-5-18-iphoneos-once]
+    branches: [codex/shudeng-v0-5-18-iphoneos-retry-once]
 
 permissions:
   contents: read
@@ -18,8 +18,12 @@ jobs:
     env:
       SOURCE_TAG: v0.5.18
       SOURCE_SHA: b89f0d7d39e640b69741d212c50ab53ac9d6c53a
+      PNPM_LOCK_DIGEST: 76192c153ce752269e2b8b404b772a86f4147143d5a1c786cb9b032b70546243
       PODS_LOCK_SHA: 16029b621a5cfdf86d3c0ade18cac96848925815
       PODS_LOCK_DIGEST: ae19602617b43adbc61f1b9c925c8d6ce17cface36d4a65271f02715120c7850
+      PODS_PATH_SHA: 3c348de12079a531d64cdcf47ea3753ba1523df5
+      PODS_PATH_DIGEST: a771a5a178866aa55c0c46063db9d916d3a9e910fb7e241a2efd310aba431906
+      PODS_PROJECTED_DIGEST: 2a56b858ad69c394e0bb5e242aa43dd1dc3ffb51d485d27ab5979405a2d22036
       ONNX_NUGET_DIGEST: 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       EXPO_NO_DOTENV: '1'
@@ -45,6 +49,7 @@ jobs:
           test "$(git ls-remote --exit-code origin "refs/tags/$SOURCE_TAG" | cut -f1)" = "$SOURCE_SHA"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test "$GITHUB_WORKFLOW_SHA" != "$SOURCE_SHA"
+          test "$GITHUB_WORKFLOW_REF" = 'andyWang1688/shudeng/.github/workflows/ios-iphoneos-once.yml@refs/heads/codex/shudeng-v0-5-18-iphoneos-retry-once'
           printf 'Source %s %s\nWorkflow %s %s\n' \
             "$SOURCE_TAG" "$SOURCE_SHA" "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA"
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -63,15 +68,24 @@ jobs:
 
       - name: Generate the iOS workspace with locked dependencies
         run: |
+          printf '%s  %s\n' "$PNPM_LOCK_DIGEST" pnpm-lock.yaml | shasum -a 256 -c
           pnpm install --frozen-lockfile
           pnpm --filter @shudeng/mobile exec expo prebuild --platform ios --no-install
-          # The tag has no Pods lock. Use the pinned hosted lock as a native
-          # version baseline while CocoaPods resolves paths from the tagged pnpm lock.
+          # The tag has no Pods lock. Project the verified native graph to the
+          # tag using the lock history for the two known differences.
           baseline="$RUNNER_TEMP/hosted-Podfile.lock"
-          git fetch --no-tags --depth=1 origin "$PODS_LOCK_SHA"
+          path_witness="$RUNNER_TEMP/hosted-unpatched-path-Podfile.lock"
+          expected="$RUNNER_TEMP/expected-Podfile.lock"
+          verifier="$RUNNER_TEMP/verify-v0-5-18-pods.rb"
+          git fetch --no-tags --depth=1 origin "$PODS_LOCK_SHA" "$PODS_PATH_SHA" "$GITHUB_WORKFLOW_SHA"
           git show "$PODS_LOCK_SHA:apps/mobile/Podfile.lock" > "$baseline"
+          git show "$PODS_PATH_SHA:apps/mobile/Podfile.lock" > "$path_witness"
+          git show "$GITHUB_WORKFLOW_SHA:.github/scripts/verify-v0-5-18-pods.rb" > "$verifier"
           printf '%s  %s\n' "$PODS_LOCK_DIGEST" "$baseline" | shasum -a 256 -c
-          cp "$baseline" apps/mobile/ios/Podfile.lock
+          printf '%s  %s\n' "$PODS_PATH_DIGEST" "$path_witness" | shasum -a 256 -c
+          ruby "$verifier" prepare "$baseline" "$path_witness" "$expected"
+          printf '%s  %s\n' "$PODS_PROJECTED_DIGEST" "$expected" | shasum -a 256 -c
+          cp "$expected" apps/mobile/ios/Podfile.lock
 
           # Reuse the hosted workflow's Microsoft package and isolated cache.
           work=$(mktemp -d "$RUNNER_TEMP/onnxruntime.XXXXXXXX")
@@ -93,13 +107,8 @@ jobs:
           cp "$pod_dir/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/"*.h "$pod_dir/Headers/"
           unzip -p "$work/runtime.nupkg" LICENSE > "$pod_dir/LICENSE"
           unzip -p "$work/runtime.nupkg" ThirdPartyNotices.txt > "$RUNNER_TEMP/onnxruntime-notices.txt"
-          (cd apps/mobile/ios && pod install)
-          ruby -ryaml -e '
-            before, after = ARGV.map { |path| YAML.safe_load_file(path, permitted_classes: [Symbol]) }
-            ["PODS", "CHECKOUT OPTIONS", "SPEC REPOS", "SPEC CHECKSUMS"].each do |key|
-              abort "CocoaPods resolution differs in #{key}" unless before.fetch(key) == after.fetch(key)
-            end
-          ' "$baseline" apps/mobile/ios/Podfile.lock
+          (cd apps/mobile/ios && pod install --deployment)
+          ruby "$verifier" verify "$expected" apps/mobile/ios/Podfile.lock apps/mobile/ios/Pods/Manifest.lock
           git diff --exit-code --quiet HEAD
 
       - name: Build unsigned iPhoneOS Release
@@ -191,6 +200,8 @@ jobs:
             --arg bundle "$bundle_id" --arg version "$version" --arg build "$build" --arg minimum "$minimum_ios" \
             --arg zip "$zip" --arg zip_sha "$(shasum -a 256 "$zip" | cut -d ' ' -f 1)" \
             --arg pods_source "$PODS_LOCK_SHA" --arg pods_baseline "$PODS_LOCK_DIGEST" \
+            --arg pods_path_source "$PODS_PATH_SHA" --arg pods_path_digest "$PODS_PATH_DIGEST" \
+            --arg pods_expected "$PODS_PROJECTED_DIGEST" --arg pnpm_digest "$PNPM_LOCK_DIGEST" \
             --arg pods_digest "$(shasum -a 256 "$GITHUB_WORKSPACE/apps/mobile/ios/Podfile.lock" | cut -d ' ' -f 1)" \
             --arg onnx_digest "$ONNX_NUGET_DIGEST" --slurpfile argv "$RUNNER_TEMP/xcodebuild-argv.json" \
             '{source_tag: $tag, source_commit: $source, workflow_commit: $workflow, run: $run,
@@ -198,6 +209,8 @@ jobs:
               configuration: "Release", platform: "iphoneos", architecture: "arm64", signed: false,
               xcodebuild_argv: $argv[0], bundle_id: $bundle, version: $version, build: $build, minimum_ios: $minimum,
               podfile_lock_source_commit: $pods_source, podfile_lock_baseline_sha256: $pods_baseline,
+              podfile_lock_path_source_commit: $pods_path_source, podfile_lock_path_source_sha256: $pods_path_digest,
+              podfile_lock_expected_sha256: $pods_expected, pnpm_lock_sha256: $pnpm_digest,
               podfile_lock_sha256: $pods_digest, onnx_nuget_sha256: $onnx_digest,
               archive: $zip, archive_sha256: $zip_sha}' > build-manifest.json
           shasum -a 256 "$zip" build-manifest.json > SHA256SUMS.txt
