@@ -1,0 +1,215 @@
+name: Shudeng v0.5.18 unsigned iPhone build
+
+on:
+  push:
+    branches: [codex/shudeng-v0-5-18-iphoneos-once]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event.created == true && github.run_attempt == 1 && github.repository == 'andyWang1688/shudeng'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_TAG: v0.5.18
+      SOURCE_SHA: b89f0d7d39e640b69741d212c50ab53ac9d6c53a
+      PODS_LOCK_SHA: 16029b621a5cfdf86d3c0ade18cac96848925815
+      PODS_LOCK_DIGEST: ae19602617b43adbc61f1b9c925c8d6ce17cface36d4a65271f02715120c7850
+      ONNX_NUGET_DIGEST: 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      EXPO_NO_DOTENV: '1'
+      ARTIFACT_NAME: Shudeng-v0.5.18-31-iphoneos-arm64-unsigned
+
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: b89f0d7d39e640b69741d212c50ab53ac9d6c53a
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - name: Verify source and hosted toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git ls-remote --exit-code origin "refs/tags/$SOURCE_TAG" | cut -f1)" = "$SOURCE_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" != "$SOURCE_SHA"
+          printf 'Source %s %s\nWorkflow %s %s\n' \
+            "$SOURCE_TAG" "$SOURCE_SHA" "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version.txt"
+          grep -Fx 'Xcode 27.2' "$RUNNER_TEMP/xcode-version.txt"
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          printf 'iphoneos SDK 27.2\n'
+          test "$(node --version)" = v24.22.3
+          test "$(pnpm --version)" = 10.34.5
+          test "$(pod --version)" = 1.17.0
+          df -Pk . | awk 'NR==2 {exit !($4 >= 30 * 1024 * 1024)}' || {
+            echo 'The runner needs at least 30 GiB free before installing dependencies.' >&2
+            exit 1
+          }
+
+      - name: Generate the iOS workspace with locked dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @shudeng/mobile exec expo prebuild --platform ios --no-install
+          # The tag has no Pods lock. Use the pinned hosted lock as a native
+          # version baseline while CocoaPods resolves paths from the tagged pnpm lock.
+          baseline="$RUNNER_TEMP/hosted-Podfile.lock"
+          git fetch --no-tags --depth=1 origin "$PODS_LOCK_SHA"
+          git show "$PODS_LOCK_SHA:apps/mobile/Podfile.lock" > "$baseline"
+          printf '%s  %s\n' "$PODS_LOCK_DIGEST" "$baseline" | shasum -a 256 -c
+          cp "$baseline" apps/mobile/ios/Podfile.lock
+
+          # Reuse the hosted workflow's Microsoft package and isolated cache.
+          work=$(mktemp -d "$RUNNER_TEMP/onnxruntime.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          export CP_CACHE_DIR="$RUNNER_TEMP/cocoapods"
+          cache="$CP_CACHE_DIR/Pods"
+          pod_dir="$cache/Release/onnxruntime-c/1.30.0-36ca0"
+          spec="$cache/Specs/Release/onnxruntime-c/1.30.0-36ca0.podspec.json"
+          mkdir -p "$pod_dir/Headers" "$(dirname "$spec")"
+          printf '%s' 1.17.0 > "$cache/VERSION"
+          curl -fsSL --retry 2 -o "$work/runtime.nupkg" \
+            https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg
+          printf '%s  %s\n' "$ONNX_NUGET_DIGEST" "$work/runtime.nupkg" | shasum -a 256 -c
+          curl -fsSL --retry 2 -o "$spec" \
+            https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/1.30.0/onnxruntime-c.podspec.json
+          printf '%s  %s\n' 36ca0f2cdbc89c6b330ec5287c3faf5ca6ed394d "$spec" | shasum -a 1 -c
+          unzip -p "$work/runtime.nupkg" runtimes/ios/native/onnxruntime.xcframework.zip > "$work/framework.zip"
+          ditto -x -k "$work/framework.zip" "$pod_dir"
+          cp "$pod_dir/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/"*.h "$pod_dir/Headers/"
+          unzip -p "$work/runtime.nupkg" LICENSE > "$pod_dir/LICENSE"
+          unzip -p "$work/runtime.nupkg" ThirdPartyNotices.txt > "$RUNNER_TEMP/onnxruntime-notices.txt"
+          (cd apps/mobile/ios && pod install)
+          ruby -ryaml -e '
+            before, after = ARGV.map { |path| YAML.safe_load_file(path, permitted_classes: [Symbol]) }
+            ["PODS", "CHECKOUT OPTIONS", "SPEC REPOS", "SPEC CHECKSUMS"].each do |key|
+              abort "CocoaPods resolution differs in #{key}" unless before.fetch(key) == after.fetch(key)
+            end
+          ' "$baseline" apps/mobile/ios/Podfile.lock
+          git diff --exit-code --quiet HEAD
+
+      - name: Build unsigned iPhoneOS Release
+        run: |
+          # Use a runner-local copy to supply unsigned settings missing in the tag.
+          script="$RUNNER_TEMP/build-ios-rn-unsigned.sh"
+          ruby - "$script" <<'RUBY'
+          original = File.read('scripts/build-ios-rn.sh')
+          signing = /  if \[\[ -z "\$\{IOS_DEVELOPMENT_TEAM:-\}" \]\]; then\n.*?(?=\nfi\n)/m
+          changes = {
+            /^ROOT=.*$/ => 'ROOT="$GITHUB_WORKSPACE"',
+            signing => '  SIGNING_ARGS=(ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= PROVISIONING_PROFILE= PROVISIONING_PROFILE_SPECIFIER=)',
+            /^xcodebuild / => 'run_xcodebuild -jobs 4 ',
+            /^  codesign --verify --deep --strict "\$APP"$/ => '  : # Unsigned app is checked before packaging.'
+          }
+          changes.each do |before, after|
+            raise "Unexpected tagged build script: #{before.inspect}" unless original.sub!(before) { after }
+          end
+          File.write(ARGV.fetch(0), original)
+          RUBY
+          run_xcodebuild() {
+            printf 'xcodebuild'; printf ' %q' "$@"; printf '\n'
+            jq -n --args '$ARGS.positional' -- xcodebuild "$@" > "$RUNNER_TEMP/xcodebuild-argv.json"
+            command xcodebuild "$@"
+          }
+          export -f run_xcodebuild
+          export SOURCEMAP_FILE="$RUNNER_TEMP/shudeng-metro.map"
+          env -u IOS_DEVICE_UDID -u IOS_DEVELOPMENT_TEAM IOS_DEVICE_BUILD=1 bash "$script" Release
+
+      - name: Verify and package the unsigned app
+        id: package
+        run: |
+          app="$RUNNER_TEMP/Shudeng.app"
+          package="$RUNNER_TEMP/shudeng-package"
+          mkdir -p "$package"
+          ditto .build/rn-ios/derived/Build/Products/Release-iphoneos/app.app "$app"
+          test -s "$app/main.jsbundle"
+          node scripts/package-rn-notices.mjs "$app" "$RUNNER_TEMP/shudeng-metro.map"
+          node scripts/package-rn-notices.mjs --check "$app"
+          cp "$RUNNER_TEMP/onnxruntime-notices.txt" "$app/ONNXRuntime-NuGet-ThirdPartyNotices.txt"
+
+          # The linker or a prebuilt framework can carry a signature even
+          # with Xcode signing disabled. Strip it from the packaging copy.
+          while IFS= read -r -d '' code; do
+            if codesign -d "$code" >/dev/null 2>&1; then
+              codesign --remove-signature "$code"
+              if codesign -d "$code" >/dev/null 2>&1; then
+                echo 'A code signature remains after stripping.' >&2
+                exit 1
+              fi
+            fi
+          done < <(find "$app" -depth \( -name '*.app' -o -name '*.appex' -o -name '*.framework' -o -name '*.dylib' \) -print0)
+          find "$app" -type d -name '_CodeSignature' -prune -exec rm -rf {} +
+          excluded=$(find "$app" \( -name '_CodeSignature' -o -name 'CodeResources' \
+            -o -iname '*.mobileprovision' -o -iname '*.provisionprofile' -o -iname '*.p12' \
+            -o -iname '*.pfx' -o -iname '*.pem' -o -iname '*.key' -o -iname '*.cer' \
+            -o -iname '*.csr' -o -iname '*.keychain*' -o -iname '*.epub' -o -iname '*.pdf' \
+            -o -iname '*.sqlite*' -o -iname '*.db' -o -iname '*.log' -o -iname '*.map' \
+            -o -iname '.env*' -o -iname '*OpenDyslexic*.otf' -o -iname '*udid*' \) -print -quit)
+          if [[ -n "$excluded" ]] || codesign -d "$app" >/dev/null 2>&1; then
+            echo 'Unexpected signature or excluded material in app.' >&2
+            exit 1
+          fi
+          plist="$app/Info.plist"
+          plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
+          executable=$(plist_value CFBundleExecutable)
+          bundle_id=$(plist_value CFBundleIdentifier)
+          version=$(plist_value CFBundleShortVersionString)
+          build=$(plist_value CFBundleVersion)
+          minimum_ios=$(plist_value MinimumOSVersion)
+          test "$bundle_id" = dev.shudeng.mobile
+          test "$version" = 0.5.18
+          test "$build" = 31
+          test "$(plist_value CFBundleSupportedPlatforms:0)" = iPhoneOS
+          test "$(xcrun lipo -archs "$app/$executable")" = arm64
+          xcrun vtool -arch arm64 -show-build "$app/$executable" | grep -E '^[[:space:]]*platform IOS$'
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git diff --exit-code --quiet HEAD
+          printf 'Verified unsigned %s %s (%s), iphoneos/arm64\n' "$bundle_id" "$version" "$build"
+
+          zip="$ARTIFACT_NAME.zip"
+          ditto -c -k --keepParent "$app" "$package/$zip"
+          cd "$package"
+          unzip -tq "$zip"
+          jq -n --arg tag "$SOURCE_TAG" --arg source "$SOURCE_SHA" --arg workflow "$GITHUB_WORKFLOW_SHA" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg xcode "$(paste -sd ' ' "$RUNNER_TEMP/xcode-version.txt")" \
+            --arg sdk "$(xcrun --sdk iphoneos --show-sdk-version)" --arg image "${ImageVersion:-}" \
+            --arg bundle "$bundle_id" --arg version "$version" --arg build "$build" --arg minimum "$minimum_ios" \
+            --arg zip "$zip" --arg zip_sha "$(shasum -a 256 "$zip" | cut -d ' ' -f 1)" \
+            --arg pods_source "$PODS_LOCK_SHA" --arg pods_baseline "$PODS_LOCK_DIGEST" \
+            --arg pods_digest "$(shasum -a 256 "$GITHUB_WORKSPACE/apps/mobile/ios/Podfile.lock" | cut -d ' ' -f 1)" \
+            --arg onnx_digest "$ONNX_NUGET_DIGEST" --slurpfile argv "$RUNNER_TEMP/xcodebuild-argv.json" \
+            '{source_tag: $tag, source_commit: $source, workflow_commit: $workflow, run: $run,
+              runner_label: "xcode-27", runner_image: $image, xcode: $xcode, iphoneos_sdk: $sdk,
+              configuration: "Release", platform: "iphoneos", architecture: "arm64", signed: false,
+              xcodebuild_argv: $argv[0], bundle_id: $bundle, version: $version, build: $build, minimum_ios: $minimum,
+              podfile_lock_source_commit: $pods_source, podfile_lock_baseline_sha256: $pods_baseline,
+              podfile_lock_sha256: $pods_digest, onnx_nuget_sha256: $onnx_digest,
+              archive: $zip, archive_sha256: $zip_sha}' > build-manifest.json
+          shasum -a 256 "$zip" build-manifest.json > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          printf 'path=%s\n' "$package" >> "$GITHUB_OUTPUT"
+
+      - name: Upload one verified package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
