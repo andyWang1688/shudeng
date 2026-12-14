@@ -21,7 +21,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'andyWang1688/issue-69-cloud-ios')
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
