@@ -7,10 +7,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRoute, useRouter } from "expo-router";
 import type { BookRow } from "@shudeng/core/db";
 import { ReaderShell } from "../../src/ui/ReaderShell";
 import { ImportedPdfReader } from "../../src/reader/ImportedPdfReader";
+import { pdfTraceRoute } from "../../src/reader/pdf/pdfNavigationTrace";
 import { getDataLayer } from "../../src/platform/db";
 import { findBookFile } from "../../src/platform/bookFiles";
 import {
@@ -51,6 +52,8 @@ export default function ReaderRoute() {
     questionPresentationId?: string | string[];
   }>();
   const router = useRouter();
+  const routeKey = useRoute().key;
+  const navigationTrace = useMemo(() => pdfTraceRoute(routeKey), [routeKey]);
   const palette = usePalette();
   const styles = useMemo(() => makeStyles(palette), [palette]);
   const bookId = (Array.isArray(params.id) ? params.id[0] : params.id) ?? "";
@@ -95,6 +98,27 @@ export default function ReaderRoute() {
   useEffect(() => {
     setJump(parseReaderLocator(params.locator));
   }, [params.locator]);
+
+  useEffect(() => {
+    if (!navigationTrace) return;
+    navigationTrace.record("route-mount");
+    return () => navigationTrace.record("route-unmount");
+  }, [navigationTrace]);
+
+  useEffect(() => {
+    if (!navigationTrace) return;
+    const parsed = parseReaderLocator(params.locator);
+    navigationTrace.record("route-param", params.locator ? 1 : 0,
+      parsed?.type === "pdf" && Number.isSafeInteger(parsed.page) ? parsed.page : 0);
+  }, [navigationTrace, params.locator]);
+
+  useEffect(() => {
+    if (!navigationTrace || !checked || book?.format !== "pdf") return;
+    const explicit = jump?.type === "pdf" ? jump.page : 0;
+    const saved = progress?.locator.type === "pdf" ? progress.locator : null;
+    navigationTrace.record("route-location", explicit, saved?.page ?? 0,
+      saved && "resumePoint" in saved ? 1 : 0);
+  }, [navigationTrace, checked, book, jump, progress]);
 
   useEffect(() => {
     const attempt = bookId + ":" + openAttempt;
@@ -219,6 +243,7 @@ export default function ReaderRoute() {
         referenceMode={referenceMode}
         {...(referenceMode && referenceQuote ? { initialReferenceQuote: referenceQuote } : {})}
         initialAnnotations={annotations}
+        {...(navigationTrace ? { navigationTrace } : {})}
         {...(resumePoint ? { resumePoint } : {})}
         onAnnotationsChanged={acceptAnnotations}
         {...(locator

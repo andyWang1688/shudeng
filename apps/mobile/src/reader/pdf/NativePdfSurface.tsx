@@ -3,7 +3,7 @@ import type { NativeSyntheticEvent, ViewProps } from 'react-native';
 import type { PdfResumePoint, StoredPdfPageRects } from '../../platform/library';
 import type { PdfOutlineItem } from '../../platform/pdfNative';
 
-export type PdfViewEvent =
+export type PdfViewEvent = { readonly trace?: readonly [number, number, number] } & (
   | { readonly type: 'ready'; readonly pageCount: number; readonly outline: readonly PdfOutlineItem[] }
   | { readonly type: 'page'; readonly page: number; readonly pageCount: number; readonly pageHasText: boolean; readonly viewportProgress?: boolean }
   | { readonly type: 'progress'; readonly uri: string; readonly page: number; readonly pageCount: number; readonly resumePoint: PdfResumePoint }
@@ -12,7 +12,7 @@ export type PdfViewEvent =
   | { readonly type: 'annotation'; readonly id: string }
   | { readonly type: 'navigation'; readonly operationId: string; readonly status: 'arrived' | 'failed'; readonly message?: string }
   | { readonly type: 'selectionCleared' | 'tap' }
-  | { readonly type: 'error'; readonly message: string };
+  | { readonly type: 'error'; readonly message: string });
 
 export type NativePdfSurfaceProps = ViewProps & {
   readonly uri: string;
@@ -22,6 +22,7 @@ export type NativePdfSurfaceProps = ViewProps & {
   readonly annotations: string;
   readonly resume?: string;
   readonly command: string;
+  readonly traceRoute?: number;
   readonly onPdfEvent: (event: NativeSyntheticEvent<PdfViewEvent>) => void;
 };
 

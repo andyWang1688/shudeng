@@ -1,14 +1,17 @@
 import { useEffect, useRef } from "react";
 import { Alert } from "react-native";
+import type { PdfNavigationTrace } from "./pdf/pdfNavigationTrace";
 
 export function useReaderExit({
   bookId,
   flushProgress,
   onExit,
+  navigationTrace,
 }: {
   readonly bookId: string;
   readonly flushProgress: () => Promise<boolean>;
   readonly onExit: () => void;
+  readonly navigationTrace?: PdfNavigationTrace;
 }) {
   const mounted = useRef(true);
   const owner = useRef({ bookId });
@@ -31,6 +34,8 @@ export function useReaderExit({
       return;
     const request = { owner: session, completed: false };
     pending.current = request;
+    const exitNumber = navigationTrace?.next() ?? 0;
+    navigationTrace?.record("exit-flush-start", exitNumber);
     const current = () =>
       mounted.current &&
       owner.current === session &&
@@ -42,6 +47,7 @@ export function useReaderExit({
     const leave = () => {
       if (!current()) return;
       request.completed = true;
+      navigationTrace?.record("exit-back", exitNumber);
       onExit();
     };
     let saved = false;
@@ -50,6 +56,7 @@ export function useReaderExit({
     } catch {
       saved = false;
     }
+    navigationTrace?.record("exit-flush-end", exitNumber, saved ? 1 : 0, current() ? 1 : 0);
     if (!current()) return;
     if (saved) leave();
     else

@@ -88,8 +88,9 @@ export async function saveBookProgress(bookId: string, progress: {
   readonly locator: StoredProgressLocator;
   readonly percent: number;
   readonly chapter?: string | null;
-}): Promise<void> {
+}, traceWrite?: (done: boolean) => void): Promise<void> {
   const layer = await ensureProgressTable();
+  traceWrite?.(false);
   await layer.driver.run(
     `INSERT INTO reading_progress (book_id, locator_json, percent, page, chapter, updated_at)
      VALUES (?, ?, ?, ?, ?, ?)
@@ -104,4 +105,5 @@ export async function saveBookProgress(bookId: string, progress: {
       Date.now(),
     ],
   );
+  traceWrite?.(true);
 }

@@ -13,6 +13,11 @@ public final class ShudengPdfModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ShudengPdf")
 
+    Function("navigationTraceEnabled") { PdfNavigationTrace.enabled }
+    Function("navigationTraceEvent") { (event: String, fields: [Int]) in
+      PdfNavigationTrace.recordJS(event, fields)
+    }
+
     // Explicit Promise rejection preserves the PDF code; a thrown Exception is
     // otherwise wrapped by Expo as ERR_FUNCTION_CALL before reaching TypeScript.
     AsyncFunction("inspectPdf") { (uri: String, requestID: String?, promise: Promise) in
@@ -105,6 +110,7 @@ public final class ShudengPdfModule: Module {
       Prop("annotations", "[]") { (view, json: String) in view.setAnnotations(json) }
       Prop("resume", "") { (view, json: String) in view.setResume(json) }
       Prop("command", "") { (view, json: String) in view.handleCommand(json) }
+      Prop("traceRoute", 0) { (view, route: Int) in view.setTraceRoute(route) }
     }
 
     View(ShudengPdfSheetConfigurationView.self) {
@@ -638,6 +644,40 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   private var progressObservation: NSKeyValueObservation?
   private var progressWork: DispatchWorkItem?
   private var lastProgress: (page: Int, point: PdfResume.Point)?
+  private lazy var traceView = PdfNavigationTrace.viewNumber()
+  private var traceRoute = 0
+  private var traceLayouts = 0
+  private var traceCommand = 0
+
+  func setTraceRoute(_ route: Int) {
+    guard PdfNavigationTrace.enabled, traceRoute != route else { return }
+    traceRoute = route
+    traceNavigation("view-route")
+  }
+
+  @discardableResult
+  private func traceNavigation(_ name: String, _ value: Int = 0, _ command: Int = 0) -> Int? {
+    guard PdfNavigationTrace.enabled else { return nil }
+    let current = pdfView.document.flatMap { document in
+      pdfView.currentPage.map { document.index(for: $0) }
+    }
+    let currentPage = current.map { $0 == NSNotFound ? 0 : $0 + 1 } ?? 0
+    let modeNumber = mode == "auto" ? 0 : mode == "scrolled" ? 1 : 2
+    let layout = (window == nil ? 0 : 1) + (bounds.isEmpty ? 0 : 2)
+      + (pdfView.document == nil ? 0 : 4) + (progressScrollView == nil ? 0 : 8)
+      + (opening ? 16 : 0) + (installing ? 32 : 0) + (applyingNavigation ? 64 : 0)
+      + (pdfView.displayMode == .singlePageContinuous ? 128 : 0)
+    return PdfNavigationTrace.record(name, [traceRoute, traceView, generation, value, command,
+                                            requestedPage, currentPage, modeNumber, layout,
+                                            pendingNavigation?.page ?? 0, resume?.page ?? 0])
+  }
+
+  private func tracePayload(_ payload: [String: Any], _ name: String, _ page: Int = 0) -> [String: Any] {
+    guard let event = traceNavigation(name, page) else { return payload }
+    var result = payload
+    result["trace"] = [traceView, generation, event]
+    return result
+  }
 
   public required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -679,12 +719,17 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     if resume != nil { pdfView.layoutIfNeeded() }
     observeProgressScroll()
     restoreProgress()
+    if PdfNavigationTrace.enabled, pdfView.document != nil, traceLayouts < 4 {
+      traceLayouts += 1
+      traceNavigation("layout", traceLayouts)
+    }
     if let selectionMenu, let selection = pdfView.currentSelection { placeSelectionMenu(selectionMenu, for: selection) }
     scheduleNavigationReceipt()
   }
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    traceNavigation(window == nil ? "window-out" : "window-in")
     if window == nil {
       cancelResume()
       stopObservingProgress()
@@ -716,6 +761,8 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     opening = true
     generation += 1
     let token = generation
+    if PdfNavigationTrace.enabled { traceLayouts = 0 }
+    traceNavigation("open")
     pdfView.document = nil
     rendered.removeAll()
     openingQueue.async { [weak self] in
@@ -735,12 +782,14 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
             return
           }
           self.installing = true
+          self.traceNavigation("install-begin")
           self.pdfView.document = document
           self.applyMode()
           self.pdfView.autoScales = true
           self.setPage(self.requestedPage)
           self.renderMarks()
-          self.onPdfEvent(["type": "ready", "pageCount": document.pageCount, "outline": outlineItems(document)])
+          self.onPdfEvent(self.tracePayload(["type": "ready", "pageCount": document.pageCount,
+                                             "outline": outlineItems(document)], "ready"))
           self.installing = false
           self.pageChanged()
           self.applyPendingNavigation()
@@ -758,6 +807,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   func setPage(_ page: Int) {
+    traceNavigation("set-page", page)
     requestedPage = page
     guard let document = pdfView.document else { return }
     guard page > 0, page <= document.pageCount, let target = document.page(at: page - 1) else {
@@ -771,6 +821,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     guard self.mode != mode else { return }
     stopObservingProgress()
     self.mode = mode
+    traceNavigation("mode-begin")
     let page = pdfView.currentPage
     let wasInstalling = installing
     installing = true
@@ -779,6 +830,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     if let page { pdfView.go(to: page) }
     clearSelection()
     installing = wasInstalling
+    traceNavigation("mode-end")
     setNeedsLayout()
     if !installing { pageChanged() }
   }
@@ -812,6 +864,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     }
     guard let scroll = progressScrollView, scroll.contentSize.height > 0,
           let page = document.page(at: resume.page - 1) else { return }
+    traceNavigation("resume-apply", resume.page)
     cancelResume()
     installing = true
     if pdfView.currentPage !== page { pdfView.go(to: page) }
@@ -879,8 +932,8 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     let number = index + 1
     if lastProgress?.page == number && lastProgress?.point == point { return }
     lastProgress = (number, point)
-    onPdfEvent(["type": "progress", "uri": uri, "page": number, "pageCount": document.pageCount,
-                "resumePoint": ["x": point.x, "y": point.y]])
+    onPdfEvent(tracePayload(["type": "progress", "uri": uri, "page": number, "pageCount": document.pageCount,
+                             "resumePoint": ["x": point.x, "y": point.y]], "progress", number))
   }
 
   private func applyMode() {
@@ -950,6 +1003,11 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     switch command.type {
     case "clearSelection": clearSelection()
     case "goTo":
+      if PdfNavigationTrace.enabled {
+        let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        traceCommand = fields?["sequence"] as? Int ?? 0
+        traceNavigation("goto-recv", command.page ?? 0, traceCommand)
+      }
       cancelResume()
       failPendingNavigation("定位操作已被替换")
       pendingNavigation = command
@@ -975,6 +1033,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
       return
     }
     applyingNavigation = true
+    traceNavigation("goto-begin", number, traceCommand)
     clearSelection()
     if pdfView.currentPage !== target { pdfView.go(to: target) }
     let cropBox = target.bounds(for: .cropBox)
@@ -991,6 +1050,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     }
     if let destination { pdfView.go(to: destination, on: target) }
     pdfView.layoutIfNeeded()
+    traceNavigation("goto-end", number, traceCommand)
     applyingNavigation = false
     if command.operationId == nil { pendingNavigation = nil }
     else { scheduleNavigationReceipt() }
@@ -1032,10 +1092,13 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     guard let document = pdfView.document, let page = pdfView.currentPage else { return }
     let index = document.index(for: page)
     guard index != NSNotFound else { return }
+    let report = traceNavigation("page", index + 1)
     requestedPage = index + 1
-    onPdfEvent(["type": "page", "page": index + 1, "pageCount": document.pageCount,
-                "viewportProgress": progressScrollView != nil || (mode == "auto" && pdfView.displayMode == .singlePageContinuous),
-                "pageHasText": !(page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)])
+    var payload: [String: Any] = ["type": "page", "page": index + 1, "pageCount": document.pageCount,
+                                 "viewportProgress": progressScrollView != nil || (mode == "auto" && pdfView.displayMode == .singlePageContinuous),
+                                 "pageHasText": !(page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)]
+    if let report { payload["trace"] = [traceView, generation, report] }
+    onPdfEvent(payload)
     scheduleNavigationReceipt()
   }
 

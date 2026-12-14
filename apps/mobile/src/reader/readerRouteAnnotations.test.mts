@@ -37,12 +37,14 @@ function route(options: {
     "react-native-safe-area-context": { SafeAreaView: "SafeAreaView" },
     "expo-router": {
       useRouter: () => ({ back() {} }),
+      useRoute: () => ({ key: "reader-test" }),
       useLocalSearchParams: () => ({ id: bookId }),
       useFocusEffect: (fn: any) =>
         h.react.useEffect(() => (focused ? fn() : undefined), [fn, focused]),
     },
     "../../src/ui/ReaderShell": { ReaderShell: "ReaderShell" },
     "../../src/reader/ImportedPdfReader": { ImportedPdfReader: "ImportedPdfReader" },
+    "../../src/reader/pdf/pdfNavigationTrace": { pdfTraceRoute: () => undefined },
     "../../src/platform/db": {
       getDataLayer: async () => ({
         store: { getBook: options.getBook ?? (async (id: string) => book(id)) },

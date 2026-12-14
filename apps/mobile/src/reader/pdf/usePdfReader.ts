@@ -44,6 +44,7 @@ import type {
 } from "./PdfReaderPanels";
 import { resolvePdfReaderPageInfo } from "./pdfReaderMetadata";
 import { pdfBookmarkSummary } from "./pdfBookmarkSummary";
+import type { PdfNavigationTrace } from "./pdfNavigationTrace";
 
 const HIGHLIGHT_COLOR_KEY = "shudeng.reader-highlight-color";
 function highlightColor(value: string | null): HighlightColor | null {
@@ -81,6 +82,11 @@ type ReaderOwner = {
   readonly bookId: string;
   readonly fileUri: string;
 };
+type PdfProgressWrite = {
+  locator: StoredProgressLocator;
+  percent: number;
+  source?: PdfViewEvent["trace"];
+};
 
 export type PdfReaderOptions = {
   readonly bookId: string;
@@ -90,6 +96,7 @@ export type PdfReaderOptions = {
   readonly initialLocator?: Extract<StoredReaderLocator, { type: "pdf" }>;
   readonly resumePoint?: PdfResumePoint;
   readonly initialReferenceQuote?: string;
+  readonly navigationTrace?: PdfNavigationTrace;
   readonly initialAnnotations?: readonly ShelfAnnotation[];
   readonly onAnnotationsChanged?: (
     annotations: readonly ShelfAnnotation[],
@@ -107,6 +114,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     initialLocator,
     resumePoint,
     initialReferenceQuote,
+    navigationTrace,
     onAnnotationsChanged,
     onPageChanged,
     onLoadComplete,
@@ -185,10 +193,7 @@ export function usePdfReader(options: PdfReaderOptions) {
   const preferenceSaving = useRef(false);
   const initialized = useRef(false);
   const preferredColor = useRef<HighlightColor>("yellow");
-  const latestProgress = useRef<{
-    locator: StoredProgressLocator;
-    percent: number;
-  } | null>(null);
+  const latestProgress = useRef<PdfProgressWrite | null>(null);
   const progressWrite = useRef<Promise<void>>(Promise.resolve());
   const navigationRequests = useRef(
     new Map<
@@ -222,18 +227,28 @@ export function usePdfReader(options: PdfReaderOptions) {
     [],
   );
   const queueProgress = useCallback(
-    (progress: { locator: StoredProgressLocator; percent: number }) => {
+    (progress: PdfProgressWrite) => {
       const owner = annotationOwner.current;
+      const writeNumber = navigationTrace?.next() ?? 0;
+      const page = navigationTrace && progress.locator.type === "pdf" ? progress.locator.page : 0;
+      navigationTrace?.record("save-queued", writeNumber, page, ...(progress.source ?? [0, 0, 0]),
+        "resumePoint" in progress.locator ? 1 : 0);
       const write = progressWrite.current
         .catch(() => {})
         .then(() => {
-          if (owner.active && owner === annotationOwner.current && owner.bookId === bookId)
+          if (owner.active && owner === annotationOwner.current && owner.bookId === bookId) {
+            if (navigationTrace) {
+              return saveBookProgress(bookId, progress, done =>
+                navigationTrace.record(done ? "sql-done" : "sql-begin", writeNumber, page));
+            }
             return saveBookProgress(bookId, progress);
+          }
+          navigationTrace?.record("save-retired", writeNumber, page);
         });
       progressWrite.current = write;
       return write;
     },
-    [bookId],
+    [bookId, navigationTrace],
   );
   const flushProgress = useCallback(async () => {
     const progress = latestProgress.current;
@@ -314,8 +329,11 @@ export function usePdfReader(options: PdfReaderOptions) {
       setCommand(
         JSON.stringify({ ...payload, sequence: ++commandSequence.current }),
       );
+      if (payload.type === "goTo") {
+        navigationTrace?.record("js-goto", commandSequence.current, payload.page ?? 0);
+      }
     },
-    [],
+    [navigationTrace],
   );
   const clearSelection = useCallback(() => {
     setSelection(null);
@@ -416,6 +434,12 @@ export function usePdfReader(options: PdfReaderOptions) {
   const onEvent = useCallback(
     (event: PdfViewEvent) => {
       const owner = annotationOwner.current;
+      if (navigationTrace && (event.type === "ready" || event.type === "page" || event.type === "progress")) {
+        navigationTrace.record("js-pdf-event", ...(event.trace ?? [0, 0, 0]),
+          event.type === "ready" ? 0 : event.page,
+          event.type === "progress" ? 2 : event.type === "page" ? 1 : 0,
+          owner.active && owner.bookId === bookId && owner.fileUri === fileUri ? 1 : 0);
+      }
       if (!owner.active || owner.bookId !== bookId || owner.fileUri !== fileUri) return;
       switch (event.type) {
         case "ready":
@@ -453,6 +477,7 @@ export function usePdfReader(options: PdfReaderOptions) {
             if (event.viewportProgress) break;
           } else if (event.uri !== fileUri) break;
           latestProgress.current = {
+            ...(event.trace ? { source: event.trace } : {}),
             locator: event.type === "progress"
               ? { type: "pdf", page: event.page, resumePoint: event.resumePoint }
               : { type: "pdf", page: event.page },
@@ -531,6 +556,7 @@ export function usePdfReader(options: PdfReaderOptions) {
       clearSelection,
       fileUri,
       initialLocator,
+      navigationTrace,
       onLoadComplete,
       onPageChanged,
       openAtInitialLocation,

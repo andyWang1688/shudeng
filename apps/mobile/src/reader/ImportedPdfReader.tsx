@@ -35,6 +35,7 @@ function PdfReadingView({
   title,
   fileUri,
   initialPage,
+  navigationTrace,
   resumePoint,
   referenceMode = false,
   onBack,
@@ -50,6 +51,7 @@ function PdfReadingView({
     bookId,
     flushProgress: reader.flushProgress,
     onExit: onBack ?? (() => router.back()),
+    ...(navigationTrace ? { navigationTrace } : {}),
   });
   const bookmarked = reader.annotations.some(
     (item) =>
@@ -145,6 +147,7 @@ function PdfReadingView({
             ? JSON.stringify({ uri: fileUri, page: initialPage, point: resumePoint })
             : ""}
           command={reader.command}
+          {...(navigationTrace ? { traceRoute: navigationTrace.route } : {})}
           onPdfEvent={({ nativeEvent }) => {
             if (nativeEvent.type === "selectionAction")
               reader.onSelectionAction(nativeEvent);

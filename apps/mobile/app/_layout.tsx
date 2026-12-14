@@ -10,6 +10,7 @@ import { AppearanceProvider, useAppearance } from "../src/ui/appearance";
 import { usePalette } from "../src/ui/theme";
 import { MCPToolConsentHost } from "../src/ui/settings/MCPToolConsentHost";
 import { mcpToolConsentScreenLayout } from "../src/ui/settings/MCPToolConsentScreenHost";
+import { PdfNavigationTraceObserver, pdfNavigationTraceEnabled, pdfTraceRoute } from "../src/reader/pdf/pdfNavigationTrace";
 import {
   ReaderQuestionProvider,
   useQuestionTransitionEnd,
@@ -42,10 +43,23 @@ function RootLayoutContent() {
   );
   return (
     <SafeAreaProvider>
+      {pdfNavigationTraceEnabled && <PdfNavigationTraceObserver />}
       <StatusBar style={resolvedMode === "dark" ? "light" : "dark"} />
       <Stack
         screenLayout={mcpToolConsentScreenLayout}
-        screenListeners={{ transitionEnd }}
+        screenListeners={pdfNavigationTraceEnabled ? ({ route }) => ({
+          transitionStart: event => {
+            if (route.name === "reader/[id]") {
+              pdfTraceRoute(route.key)?.record("route-transition-start", event.data.closing ? 1 : 0);
+            }
+          },
+          transitionEnd: event => {
+            if (route.name === "reader/[id]") {
+              pdfTraceRoute(route.key)?.record("route-transition-end", event.data.closing ? 1 : 0);
+            }
+            transitionEnd(event);
+          },
+        }) : { transitionEnd }}
         screenOptions={{
           headerShown: false,
           contentStyle,
