@@ -5,7 +5,7 @@ import type { PdfOutlineItem } from '../../platform/pdfNative';
 
 export type PdfViewEvent =
   | { readonly type: 'ready'; readonly pageCount: number; readonly outline: readonly PdfOutlineItem[] }
-  | { readonly type: 'page'; readonly page: number; readonly pageCount: number; readonly pageHasText: boolean }
+  | { readonly type: 'page'; readonly page: number; readonly pageCount: number; readonly pageHasText: boolean; readonly traceID?: string }
   | (StoredPdfPageRects & { readonly type: 'selection'; readonly text: string })
   | (StoredPdfPageRects & { readonly type: 'selectionAction'; readonly action: 'highlight' | 'note' | 'ask' | 'cancel'; readonly text: string; readonly additionalPages?: readonly StoredPdfPageRects[] })
   | { readonly type: 'annotation'; readonly id: string }
@@ -16,6 +16,7 @@ export type PdfViewEvent =
 export type NativePdfSurfaceProps = ViewProps & {
   readonly uri: string;
   readonly page: number;
+  readonly pageTrace?: string;
   readonly mode: 'auto' | 'paginated' | 'scrolled';
   readonly dark: boolean;
   readonly annotations: string;

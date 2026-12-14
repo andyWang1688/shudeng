@@ -12,6 +12,7 @@ import {
   ReaderOpenErrorOverlay,
 } from "../ui/reader/ReaderOverlays";
 import { BookNotice } from "../ui/components/BookNotice";
+import { recordPdfScrollReceipt } from "../platform/pdfNative";
 import { NativePdfSurface } from "./pdf/NativePdfSurface";
 import { ReaderChrome } from "./ReaderChrome";
 import { PdfColorPalette, PdfReaderPanels } from "./pdf/PdfReaderPanels";
@@ -130,6 +131,7 @@ function PdfReadingView({
           style={styles.pdf}
           uri={fileUri}
           page={reader.page}
+          {...(reader.pageTrace === undefined ? {} : { pageTrace: reader.pageTrace })}
           mode={
             reader.preferences?.flow === "scrolled"
               ? "scrolled"
@@ -143,7 +145,11 @@ function PdfReadingView({
           onPdfEvent={({ nativeEvent }) => {
             if (nativeEvent.type === "selectionAction")
               reader.onSelectionAction(nativeEvent);
-            else reader.onEvent(nativeEvent);
+            else if (nativeEvent.type === "page" && nativeEvent.traceID) {
+              const receivedAt = performance.now();
+              reader.onEvent(nativeEvent);
+              recordPdfScrollReceipt(nativeEvent.traceID, nativeEvent.page, receivedAt);
+            } else reader.onEvent(nativeEvent);
           }}
         />
       ) : (

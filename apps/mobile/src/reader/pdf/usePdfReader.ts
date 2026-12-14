@@ -74,6 +74,7 @@ const NO_SEARCH_HITS: readonly PdfSearchHit[] = [];
 type PaletteTarget = PdfSelection & {
   readonly annotation: ShelfAnnotation | null;
 };
+type TracedPage = { readonly page: number; readonly traceID: string };
 type ReaderOwner = {
   active: boolean;
   readonly bookId: string;
@@ -115,9 +116,11 @@ export function usePdfReader(options: PdfReaderOptions) {
     options.initialAnnotations ?? [],
   );
   const annotationsVersion = useRef(0);
-  const [page, setPage] = useState(
+  const [pageState, setPage] = useState<number | TracedPage>(
     initialPage && initialPage > 0 ? initialPage : 1,
   );
+  const page = typeof pageState === "number" ? pageState : pageState.page;
+  const pageTrace = typeof pageState === "number" ? undefined : pageState.traceID + ":" + page;
   const [total, setTotal] = useState(0);
   const [outline, setOutline] = useState<readonly PdfOutlineItem[]>([]);
   const [preferences, setPreferences] = useState<ReaderPreferences | null>(
@@ -430,7 +433,13 @@ export function usePdfReader(options: PdfReaderOptions) {
           }
           break;
         case "page":
-          setPage(event.page);
+          if (event.traceID) {
+            const traceID = event.traceID;
+            setPage((previous) => {
+              const previousPage = typeof previous === "number" ? previous : previous.page;
+              return previousPage === event.page ? previous : { page: event.page, traceID };
+            });
+          } else setPage(event.page);
           setTotal(event.pageCount);
           setPageHasText(event.pageHasText);
           onPageChanged?.(event.page, event.pageCount);
@@ -916,6 +925,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     annotations,
     replaceAnnotations,
     page,
+    pageTrace,
     total,
     outline,
     preferences,

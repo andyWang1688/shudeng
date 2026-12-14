@@ -13,6 +13,22 @@ public final class ShudengPdfModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ShudengPdf")
 
+#if targetEnvironment(simulator)
+    Function("pdfScrollTraceClock") { () -> [Double] in
+      guard PdfScrollTrace.enabled else { return [] }
+      let before = PdfScrollTrace.now
+      let wall = Date().timeIntervalSince1970 * 1_000
+      return [before, wall, PdfScrollTrace.now]
+    }
+    Function("recordPdfScrollReceipt") { (id: String, page: Int, received: Double, queued: Double, clock: [Double]) in
+      guard PdfScrollTrace.enabled else { return }
+      PdfScrollTrace.shared.timeline("jsReceipt event=\(id) page=\(page) receivedMs=\(received) queuedMs=\(queued)")
+      if clock.count == 5 {
+        PdfScrollTrace.shared.timeline("clock event=\(id) jsBeforeMs=\(clock[0]) nativeBeforeMs=\(clock[1]) wallMs=\(clock[2]) nativeAfterMs=\(clock[3]) jsAfterMs=\(clock[4])")
+      }
+    }
+#endif
+
     // Explicit Promise rejection preserves the PDF code; a thrown Exception is
     // otherwise wrapped by Expo as ERR_FUNCTION_CALL before reaching TypeScript.
     AsyncFunction("inspectPdf") { (uri: String, requestID: String?, promise: Promise) in
@@ -99,7 +115,11 @@ public final class ShudengPdfModule: Module {
     View(ShudengPdfView.self) {
       Events("onPdfEvent")
       Prop("uri") { (view, uri: String) in view.open(uri) }
-      Prop("page", 1) { (view, page: Int) in view.setPage(page) }
+      Prop("page", 1) { (view, page: Int) in view.setPage(page, fromProperty: true) }
+#if targetEnvironment(simulator)
+      Prop("pageTrace", "") { (view, trace: String) in view.receivePageTrace(trace) }
+      OnViewDidUpdateProps { view in view.finishPageTraceBatch() }
+#endif
       Prop("mode", "auto") { (view, mode: String) in view.setMode(mode) }
       Prop("dark", false) { (view, dark: Bool) in view.setDark(dark) }
       Prop("annotations", "[]") { (view, json: String) in view.setAnnotations(json) }
@@ -521,10 +541,53 @@ private func uniquePdfQuoteRange(_ quote: String, in text: String) -> NSRange? {
   return matcher.firstMatch(in: text, range: remaining) == nil ? match : nil
 }
 
-private final class ImmersivePdfView: PDFView {
+private class ImmersivePdfView: PDFView {
   override var safeAreaInsets: UIEdgeInsets { .zero }
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
 }
+
+#if targetEnvironment(simulator)
+private final class TracedPdfView: ImmersivePdfView {
+  private let viewID = UUID().uuidString
+  private var sequence = 0
+  private let documentLock = NSLock()
+  private var tracedDocument: (identity: ObjectIdentifier, generation: Int)?
+
+  func scope(_ generation: Int) -> String { "\(viewID)/\(generation)" }
+
+  func nextID(_ generation: Int) -> String {
+    sequence += 1
+    return "\(scope(generation))/\(sequence)"
+  }
+
+  func track(_ document: PDFDocument?, generation: Int) {
+    documentLock.lock()
+    tracedDocument = document.map { (ObjectIdentifier($0), generation) }
+    documentLock.unlock()
+  }
+
+  override func draw(_ page: PDFPage, to context: CGContext) {
+    let trace = PdfScrollTrace.shared
+    guard let callback = trace.reserveDraw() else {
+      super.draw(page, to: context)
+      return
+    }
+    let document = page.document.map { ObjectIdentifier($0) }
+    documentLock.lock()
+    let generation = tracedDocument.flatMap { $0.identity == document ? $0.generation : nil }
+    documentLock.unlock()
+    let identity = generation.map(scope) ?? "\(viewID)/unknown"
+    let pageNumber = page.pageRef?.pageNumber ?? 0
+    let thread = Thread.isMainThread ? "main" : "background"
+    let clip = context.boundingBoxOfClipPath
+    let bounds = clip.isNull || clip.isInfinite ? "unknown" : "\(clip.minX),\(clip.minY),\(clip.width),\(clip.height)"
+    let transform = context.userSpaceToDeviceSpaceTransform
+    trace.draw("drawBegin scope=\(identity) callback=\(callback) pageRef=\(pageNumber) thread=\(thread) userSpaceClip=\(bounds)")
+    super.draw(page, to: context)
+    trace.draw("drawEnd scope=\(identity) callback=\(callback) thread=\(thread) userToDevice=\(transform.a),\(transform.b),\(transform.c),\(transform.d),\(transform.tx),\(transform.ty)")
+  }
+}
+#endif
 
 /// PDFKit owns selection geometry and handles; this view only presents platform actions.
 private final class PdfSelectionMenu: UIView {
@@ -600,7 +663,17 @@ private final class PdfSelectionMenu: UIView {
 
 public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   let onPdfEvent = EventDispatcher()
-  private let pdfView = ImmersivePdfView()
+  private let pdfView: ImmersivePdfView = {
+#if targetEnvironment(simulator)
+    if PdfScrollTrace.enabled { return TracedPdfView() }
+#endif
+    return ImmersivePdfView()
+  }()
+#if targetEnvironment(simulator)
+  private var traceView: TracedPdfView? { pdfView as? TracedPdfView }
+  private var tracePageRequest: (id: String, page: Int)?
+  private var tracePageMetadata: String?
+#endif
   private lazy var annotationTap = UITapGestureRecognizer(target: self, action: #selector(tappedAnnotation(_:)))
   private let openingQueue = DispatchQueue(label: "dev.shudeng.pdf.viewer", qos: .userInitiated)
   private var openCancellation: PdfViewerOpenCancellation?
@@ -671,6 +744,12 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
       pdfView.clearSelection()
       generation += 1
       opening = false
+#if targetEnvironment(simulator)
+      if let traceView {
+        traceView.track(nil, generation: generation)
+        PdfScrollTrace.shared.timeline("documentDetached scope=\(traceView.scope(generation))")
+      }
+#endif
       pdfView.document = nil
       rendered.removeAll()
     } else if !uri.isEmpty, pdfView.document == nil {
@@ -689,6 +768,12 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     opening = true
     generation += 1
     let token = generation
+#if targetEnvironment(simulator)
+    if let traceView {
+      traceView.track(nil, generation: token)
+      PdfScrollTrace.shared.timeline("documentOpening scope=\(traceView.scope(token))")
+    }
+#endif
     pdfView.document = nil
     rendered.removeAll()
     openingQueue.async { [weak self] in
@@ -708,6 +793,12 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
             return
           }
           self.installing = true
+#if targetEnvironment(simulator)
+          if let traceView = self.traceView {
+            traceView.track(document, generation: token)
+            PdfScrollTrace.shared.timeline("documentInstall scope=\(traceView.scope(token)) requested=\(self.requestedPage)")
+          }
+#endif
           self.pdfView.document = document
           self.applyMode()
           self.pdfView.autoScales = true
@@ -729,25 +820,107 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     }
   }
 
-  func setPage(_ page: Int) {
+  func setPage(_ page: Int, fromProperty: Bool = false) {
+#if targetEnvironment(simulator)
+    let source = fromProperty ? "pageProp" : "installation"
+    let received = traceView == nil ? 0 : PdfScrollTrace.now
+    let traceID = traceView?.nextID(generation)
+    if let traceID, fromProperty { tracePageRequest = (traceID, page) }
+#endif
     requestedPage = page
-    guard let document = pdfView.document else { return }
+    guard let document = pdfView.document else {
+#if targetEnvironment(simulator)
+      if let traceID {
+        PdfScrollTrace.shared.timeline("pageRequest call=\(traceID) source=\(source) receivedMs=\(received) requested=\(page) current=0 status=noDocument")
+      }
+#endif
+      return
+    }
     guard page > 0, page <= document.pageCount, let target = document.page(at: page - 1) else {
+#if targetEnvironment(simulator)
+      if let traceID {
+        PdfScrollTrace.shared.timeline("pageRequest call=\(traceID) source=\(source) receivedMs=\(received) requested=\(page) current=0 status=invalidTarget")
+      }
+#endif
       onPdfEvent(["type": "error", "message": "此位置不在当前 PDF 中"])
       return
     }
-    if pdfView.currentPage !== target { pdfView.go(to: target) }
+    let currentPage = pdfView.currentPage
+#if targetEnvironment(simulator)
+    let current = traceID == nil ? 0 : tracePageNumber(currentPage)
+    if let traceID {
+      PdfScrollTrace.shared.timeline("pageRequest call=\(traceID) source=\(source) receivedMs=\(received) requested=\(page) current=\(current)")
+    }
+#endif
+    if currentPage !== target {
+#if targetEnvironment(simulator)
+      if let traceID {
+        PdfScrollTrace.shared.timeline("go call=\(traceID) source=\(source) kind=page requested=\(page) current=\(current)")
+      }
+#endif
+      pdfView.go(to: target)
+#if targetEnvironment(simulator)
+      if let traceID { PdfScrollTrace.shared.timeline("goReturned call=\(traceID)") }
+#endif
+    }
   }
+
+#if targetEnvironment(simulator)
+  func receivePageTrace(_ trace: String) {
+    guard traceView != nil, !trace.isEmpty else { return }
+    tracePageMetadata = trace
+  }
+
+  func finishPageTraceBatch() {
+    guard traceView != nil, tracePageRequest != nil || tracePageMetadata != nil else { return }
+    defer {
+      tracePageRequest = nil
+      tracePageMetadata = nil
+    }
+    let fields = tracePageMetadata?.split(separator: ":", maxSplits: 1) ?? []
+    let event = fields.first.map(String.init) ?? "none"
+    let call = tracePageRequest?.id ?? "none"
+    // Fabric calls this after the setters for a single prop update. Never join across batches.
+    let paired = tracePageRequest.map { request in
+      fields.count == 2 && Int(fields[1]) == request.page
+        && event.split(separator: "/").dropLast() == request.id.split(separator: "/").dropLast()
+    } ?? false
+    PdfScrollTrace.shared.timeline("propBatch call=\(call) event=\(event) paired=\(paired)")
+  }
+
+  private func tracePageNumber(_ page: PDFPage?) -> Int {
+    guard let page, let document = pdfView.document else { return 0 }
+    let index = document.index(for: page)
+    return index == NSNotFound ? 0 : index + 1
+  }
+
+  private func recordTraceGo(id: String, source: String, target: Int, kind: String = "page") {
+    let current = tracePageNumber(pdfView.currentPage)
+    PdfScrollTrace.shared.timeline("go call=\(id) source=\(source) kind=\(kind) requested=\(target) current=\(current)")
+  }
+#endif
 
   func setMode(_ mode: String) {
     guard self.mode != mode else { return }
+#if targetEnvironment(simulator)
+    if let traceView {
+      PdfScrollTrace.shared.timeline("modeRequest scope=\(traceView.scope(generation)) from=\(self.mode) to=\(mode)")
+    }
+#endif
     self.mode = mode
     let page = pdfView.currentPage
     let wasInstalling = installing
     installing = true
     applyMode()
     pdfView.autoScales = true
-    if let page { pdfView.go(to: page) }
+    if let page {
+#if targetEnvironment(simulator)
+      if let traceView {
+        recordTraceGo(id: traceView.nextID(generation), source: "mode", target: tracePageNumber(page))
+      }
+#endif
+      pdfView.go(to: page)
+    }
     clearSelection()
     installing = wasInstalling
     if !installing { pageChanged() }
@@ -845,7 +1018,16 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     }
     applyingNavigation = true
     clearSelection()
-    if pdfView.currentPage !== target { pdfView.go(to: target) }
+#if targetEnvironment(simulator)
+    let traceID = traceView?.nextID(generation)
+    if let traceID { PdfScrollTrace.shared.timeline("explicitRequest call=\(traceID) requested=\(number)") }
+#endif
+    if pdfView.currentPage !== target {
+#if targetEnvironment(simulator)
+      if let traceID { recordTraceGo(id: traceID, source: "explicit", target: number) }
+#endif
+      pdfView.go(to: target)
+    }
     let cropBox = target.bounds(for: .cropBox)
     var destination = command.rects?.first?.inPage(cropBox)
     pdfView.highlightedSelections = nil
@@ -858,7 +1040,12 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
         destination = destination ?? rect
       }
     }
-    if let destination { pdfView.go(to: destination, on: target) }
+    if let destination {
+#if targetEnvironment(simulator)
+      if let traceID { recordTraceGo(id: traceID, source: "explicit", target: number, kind: "rect") }
+#endif
+      pdfView.go(to: destination, on: target)
+    }
     pdfView.layoutIfNeeded()
     applyingNavigation = false
     if command.operationId == nil { pendingNavigation = nil }
@@ -901,8 +1088,17 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     let index = document.index(for: page)
     guard index != NSNotFound else { return }
     requestedPage = index + 1
-    onPdfEvent(["type": "page", "page": index + 1, "pageCount": document.pageCount,
-                "pageHasText": !(page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)])
+    var event: [String: Any] = ["type": "page", "page": index + 1, "pageCount": document.pageCount,
+                               "pageHasText": !(page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)]
+#if targetEnvironment(simulator)
+    if let traceView {
+      let id = traceView.nextID(generation)
+      if PdfScrollTrace.shared.timeline("pageEmit event=\(id) page=\(index + 1) explicitInProgress=\(applyingNavigation)") {
+        event["traceID"] = id
+      }
+    }
+#endif
+    onPdfEvent(event)
     scheduleNavigationReceipt()
   }
 

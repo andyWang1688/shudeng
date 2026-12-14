@@ -23,12 +23,29 @@ type PdfNativeModule = {
   releasePdf(uri: string): Promise<void>;
   renderPdfThumbnail(uri: string, destinationUri: string): Promise<string>;
   getLegacyHighlightColor(): string | null;
+  pdfScrollTraceClock?(): readonly number[];
+  recordPdfScrollReceipt?(id: string, page: number, received: number, queued: number, clock: readonly number[]): void;
 };
 
 function pdfModule(): PdfNativeModule {
   const module = requireOptionalNativeModule<PdfNativeModule>('ShudengPdf');
   if (!module) throw new Error('当前版本无法读取 PDF，请安装完整版本后重试');
   return module;
+}
+
+let pdfScrollReceipts = 0;
+export function recordPdfScrollReceipt(id: string, page: number, receivedAt: number): void {
+  const queuedAt = performance.now();
+  const native = requireOptionalNativeModule<PdfNativeModule>('ShudengPdf');
+  if (!native?.recordPdfScrollReceipt) return;
+  let clock: readonly number[] = [];
+  if (pdfScrollReceipts++ % 8 === 0 && native.pdfScrollTraceClock) {
+    const before = performance.now();
+    const sample = native.pdfScrollTraceClock();
+    const after = performance.now();
+    if (sample.length === 3) clock = [before, ...sample, after];
+  }
+  native.recordPdfScrollReceipt(id, page, receivedAt, queuedAt, clock);
 }
 
 /** Native PDFKit reads local file URLs on a serial background queue, without base64 copies. */
