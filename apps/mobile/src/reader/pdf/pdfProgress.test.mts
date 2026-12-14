@@ -126,6 +126,37 @@ const pageEvent = (page: number) => ({
   pageHasText: true,
 });
 
+test("a settled point is saved on the same page without a page-only write replacing it", async () => {
+  const fixture = await mount(7);
+  try {
+    await fixture.act(() => {
+      fixture.state.onEvent({ ...pageEvent(7), viewportProgress: true });
+      fixture.state.onEvent({ type: "progress", uri: "file:///owned.pdf", page: 7, pageCount: 50, resumePoint: { x: .5, y: .7 } });
+      fixture.state.onEvent({ ...pageEvent(7), viewportProgress: true });
+      fixture.state.onEvent({ type: "progress", uri: "file:///retired.pdf", page: 12, pageCount: 50, resumePoint: { x: .5, y: .9 } });
+      fixture.state.onEvent({ type: "progress", uri: "file:///owned.pdf", page: 7, pageCount: 50, resumePoint: { x: .5, y: .3 } });
+    });
+    assert.deepEqual(fixture.writes.map(write => write.locator.resumePoint.y), [.7, .3]);
+    await fixture.act(() => fixture.state.flushProgress());
+    assert.equal(fixture.writes.at(-1)?.locator.resumePoint.y, .3);
+  } finally { await fixture.unmount(); }
+});
+
+test("cold resume leaves positioning to the native view and does not replace subsequent explicit navigation", async () => {
+  const fixture = await mount();
+  try {
+    await fixture.update({ initialLocator: { type: "pdf", page: 7 }, resumePoint: { x: .5, y: .25 } });
+    const ready = { type: "ready", pageCount: 50, outline: [] };
+    await fixture.act(() => fixture.state.onEvent(ready));
+    assert.equal(fixture.state.command, "");
+    await fixture.act(() => fixture.state.jumpTo({ type: "pdf", page: 18 }));
+    const explicit = fixture.state.command;
+    assert.equal(JSON.parse(explicit).page, 18);
+    await fixture.act(() => fixture.state.onEvent(ready));
+    assert.equal(fixture.state.command, explicit);
+  } finally { await fixture.unmount(); }
+});
+
 test("PDF search returns to the same cached results and drops their position when the file changes", async () => {
   const hit = { page: 18, text: "索尼", rects: [{ x: 0.2, y: 0.3, width: 0.1, height: 0.1 }] };
   let searches = 0;

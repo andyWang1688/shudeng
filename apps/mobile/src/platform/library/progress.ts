@@ -4,10 +4,10 @@
  */
 import type { SQLiteValue } from '@shudeng/core/db';
 import { getDataLayer, type ShudengDataLayer } from '../db';
-import { legacyProgression, formatOf, isRecord, parseStoredLocatorJson, percentOf, readerLocatorFromLegacy } from './pure';
+import { legacyProgression, formatOf, isRecord, parseStoredProgressLocatorJson, percentOf, readerLocatorFromLegacy } from './pure';
 import { parseLegacyJSON } from './legacyMigration';
 import { legacyBookDataDeletedKey } from './bookFileOperations';
-import type { BookProgress, StoredReaderLocator } from './types';
+import type { BookProgress, StoredProgressLocator } from './types';
 
 const backfills = new WeakMap<ShudengDataLayer, Promise<void>>();
 
@@ -15,7 +15,7 @@ const backfills = new WeakMap<ShudengDataLayer, Promise<void>>();
 export function ensureProgressTable(): Promise<ShudengDataLayer> { return getDataLayer(); }
 
 function rowToProgress(row: Record<string, SQLiteValue>): BookProgress | null {
-  const locator = parseStoredLocatorJson(typeof row.locator_json === 'string' ? row.locator_json : null);
+  const locator = parseStoredProgressLocatorJson(typeof row.locator_json === 'string' ? row.locator_json : null);
   if (!locator || typeof row.book_id !== 'string') return null;
   return {
     bookId: row.book_id,
@@ -85,7 +85,7 @@ export async function loadAllBookProgress(): Promise<ReadonlyMap<string, BookPro
 }
 
 export async function saveBookProgress(bookId: string, progress: {
-  readonly locator: StoredReaderLocator;
+  readonly locator: StoredProgressLocator;
   readonly percent: number;
   readonly chapter?: string | null;
 }): Promise<void> {

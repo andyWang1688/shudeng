@@ -206,6 +206,10 @@ export default function ReaderRoute() {
         : progress?.locator.type === "pdf"
           ? progress.locator
           : undefined;
+    const saved = progress?.locator;
+    const resumePoint = !jump && !referenceMode && saved?.type === "pdf" && "resumePoint" in saved
+      ? saved.resumePoint
+      : undefined;
     return (
       <ImportedPdfReader
         key={bookId}
@@ -215,6 +219,7 @@ export default function ReaderRoute() {
         referenceMode={referenceMode}
         {...(referenceMode && referenceQuote ? { initialReferenceQuote: referenceQuote } : {})}
         initialAnnotations={annotations}
+        {...(resumePoint ? { resumePoint } : {})}
         onAnnotationsChanged={acceptAnnotations}
         {...(locator
           ? { initialPage: locator.page, initialLocator: locator }

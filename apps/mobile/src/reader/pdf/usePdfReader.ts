@@ -14,7 +14,9 @@ import {
   saveReaderAnnotation,
   updateReaderAnnotation,
   type AnnotationUpdate,
+  type PdfResumePoint,
   type ShelfAnnotation,
+  type StoredProgressLocator,
   type StoredReaderLocator,
 } from "../../platform/library";
 import {
@@ -86,6 +88,7 @@ export type PdfReaderOptions = {
   readonly fileUri: string;
   readonly initialPage?: number;
   readonly initialLocator?: Extract<StoredReaderLocator, { type: "pdf" }>;
+  readonly resumePoint?: PdfResumePoint;
   readonly initialReferenceQuote?: string;
   readonly initialAnnotations?: readonly ShelfAnnotation[];
   readonly onAnnotationsChanged?: (
@@ -102,6 +105,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     fileUri,
     initialPage,
     initialLocator,
+    resumePoint,
     initialReferenceQuote,
     onAnnotationsChanged,
     onPageChanged,
@@ -123,6 +127,7 @@ export function usePdfReader(options: PdfReaderOptions) {
   const [preferences, setPreferences] = useState<ReaderPreferences | null>(
     null,
   );
+  const [preferencesReadFailed, setPreferencesReadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [openError, setOpenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -181,7 +186,7 @@ export function usePdfReader(options: PdfReaderOptions) {
   const initialized = useRef(false);
   const preferredColor = useRef<HighlightColor>("yellow");
   const latestProgress = useRef<{
-    locator: StoredReaderLocator;
+    locator: StoredProgressLocator;
     percent: number;
   } | null>(null);
   const progressWrite = useRef<Promise<void>>(Promise.resolve());
@@ -201,6 +206,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     // a late completion cannot release a newer owner's save lock.
     saveOperation.current = null;
     saveInFlight.current = false;
+    latestProgress.current = null;
     setSavingNote(false);
     setSavingAnnotation(false);
     setNoteDraft(null);
@@ -216,10 +222,14 @@ export function usePdfReader(options: PdfReaderOptions) {
     [],
   );
   const queueProgress = useCallback(
-    (progress: { locator: StoredReaderLocator; percent: number }) => {
+    (progress: { locator: StoredProgressLocator; percent: number }) => {
+      const owner = annotationOwner.current;
       const write = progressWrite.current
         .catch(() => {})
-        .then(() => saveBookProgress(bookId, progress));
+        .then(() => {
+          if (owner.active && owner === annotationOwner.current && owner.bookId === bookId)
+            return saveBookProgress(bookId, progress);
+        });
       progressWrite.current = write;
       return write;
     },
@@ -313,6 +323,7 @@ export function usePdfReader(options: PdfReaderOptions) {
   }, [sendCommand]);
 
   const openAtInitialLocation = useCallback(() => {
+    if (resumePoint) return;
     if (initialLocator)
       sendCommand({
         type: "goTo",
@@ -321,7 +332,7 @@ export function usePdfReader(options: PdfReaderOptions) {
         ...(initialReferenceQuote ? { citation: true, quote: initialReferenceQuote } : {}),
       });
     else if (initialPage) sendCommand({ type: "goTo", page: initialPage });
-  }, [initialLocator, initialPage, initialReferenceQuote, sendCommand]);
+  }, [initialLocator, initialPage, initialReferenceQuote, resumePoint, sendCommand]);
   useEffect(openAtInitialLocation, [openAtInitialLocation]);
 
   useEffect(() => {
@@ -404,6 +415,8 @@ export function usePdfReader(options: PdfReaderOptions) {
 
   const onEvent = useCallback(
     (event: PdfViewEvent) => {
+      const owner = annotationOwner.current;
+      if (!owner.active || owner.bookId !== bookId || owner.fileUri !== fileUri) return;
       switch (event.type) {
         case "ready":
           setLoading(false);
@@ -419,23 +432,30 @@ export function usePdfReader(options: PdfReaderOptions) {
               flow: event.pageCount >= 200 ? "paginated" : "scrolled",
             })
               .then(setPreferences)
-              .catch((cause: unknown) =>
+              .catch((cause: unknown) => {
+                setPreferencesReadFailed(true);
                 setError(
                   `阅读设置读取失败：${cause instanceof Error ? cause.message : String(cause)}`,
-                ),
-              );
+                );
+              });
             // Native detach/attach reopens at its last requested page. Do not replay the
             // original entry locator when returning from a question or another screen.
             if (initialLocator) openAtInitialLocation();
           }
           break;
         case "page":
-          setPage(event.page);
-          setTotal(event.pageCount);
-          setPageHasText(event.pageHasText);
-          onPageChanged?.(event.page, event.pageCount);
+        case "progress":
+          if (event.type === "page") {
+            setPage(event.page);
+            setTotal(event.pageCount);
+            setPageHasText(event.pageHasText);
+            onPageChanged?.(event.page, event.pageCount);
+            if (event.viewportProgress) break;
+          } else if (event.uri !== fileUri) break;
           latestProgress.current = {
-            locator: { type: "pdf", page: event.page },
+            locator: event.type === "progress"
+              ? { type: "pdf", page: event.page, resumePoint: event.resumePoint }
+              : { type: "pdf", page: event.page },
             percent:
               event.pageCount > 1
                 ? (event.page - 1) / (event.pageCount - 1)
@@ -507,7 +527,9 @@ export function usePdfReader(options: PdfReaderOptions) {
     },
     [
       annotations,
+      bookId,
       clearSelection,
+      fileUri,
       initialLocator,
       onLoadComplete,
       onPageChanged,
@@ -851,7 +873,10 @@ export function usePdfReader(options: PdfReaderOptions) {
     format: "pdf",
     title,
     theme: resolvedMode,
-    getLocator: () => latestProgress.current?.locator ?? { type: "pdf", page },
+    getLocator: () => {
+      const locator = latestProgress.current?.locator;
+      return locator && !("resumePoint" in locator) ? locator : { type: "pdf", page };
+    },
     navigate: navigateReference,
     flushProgress,
     documentFailed: openError !== null,
@@ -919,6 +944,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     total,
     outline,
     preferences,
+    preferencesReadFailed,
     loading,
     openError,
     error,

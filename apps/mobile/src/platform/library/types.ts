@@ -40,10 +40,17 @@ export type StoredReaderLocator =
       readonly text?: string;
     };
 
+/** A point in the PDF crop box, normalized on both axes. */
+export type PdfResumePoint = { readonly x: number; readonly y: number };
+
+export type StoredProgressLocator = StoredReaderLocator | (
+  Extract<StoredReaderLocator, { type: 'pdf' }> & { readonly resumePoint: PdfResumePoint }
+);
+
 export type BookProgress = {
   readonly bookId: string;
   readonly percent: number;
-  readonly locator: StoredReaderLocator;
+  readonly locator: StoredProgressLocator;
   readonly page: number | null;
   readonly chapter: string | null;
   readonly updatedAt: number;

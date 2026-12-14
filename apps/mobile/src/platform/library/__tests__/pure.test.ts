@@ -8,6 +8,7 @@ import {
   formatProgressLabel,
   legacyProgression,
   parseStoredLocatorJson,
+  parseStoredProgressLocatorJson,
   percentOf,
   readerLocatorFromLegacy,
 } from '../pure';
@@ -33,6 +34,24 @@ describe('parseStoredLocatorJson', () => {
       .toEqual({ type: 'epub', cfi: 'epubcfi(/6/4)', href: 'ch1' });
     expect(parseStoredLocatorJson('{not json')).toBeNull();
     expect(parseStoredLocatorJson(null)).toBeNull();
+  });
+});
+
+describe('PDF resume progress', () => {
+  const page = { type: 'pdf', page: 70 };
+
+  it('decodes the optional point only for progress', () => {
+    const anchored = { ...page, resumePoint: { x: .5, y: .258 } };
+    const raw = JSON.stringify(anchored);
+    expect(parseStoredProgressLocatorJson(raw)).toEqual(anchored);
+    expect(parseStoredLocatorJson(raw)).toEqual(page);
+  });
+
+  it('keeps page-only records and falls back to the page for malformed points', () => {
+    expect(parseStoredProgressLocatorJson(JSON.stringify(page))).toEqual(page);
+    for (const resumePoint of [null, { x: .5 }, { x: .5, y: -1 }, { x: 1.001, y: .5 }, { x: .5, y: '0.7' }]) {
+      expect(parseStoredProgressLocatorJson(JSON.stringify({ ...page, resumePoint }))).toEqual(page);
+    }
   });
 });
 

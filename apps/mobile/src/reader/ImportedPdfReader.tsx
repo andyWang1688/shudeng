@@ -34,6 +34,8 @@ function PdfReadingView({
   bookId,
   title,
   fileUri,
+  initialPage,
+  resumePoint,
   referenceMode = false,
   onBack,
   reader,
@@ -126,7 +128,7 @@ function PdfReadingView({
       <StatusBar hidden style={resolvedMode === "dark" ? "light" : "dark"} />
       {NativePdfSurface ? (
         <NativePdfSurface
-          key={bookId + "-" + reader.retry}
+          key={JSON.stringify([bookId, fileUri, reader.retry])}
           style={styles.pdf}
           uri={fileUri}
           page={reader.page}
@@ -139,6 +141,9 @@ function PdfReadingView({
           }
           dark={resolvedMode === "dark"}
           annotations={annotationJson}
+          resume={resumePoint && initialPage && !reader.retry && !reader.preferencesReadFailed
+            ? JSON.stringify({ uri: fileUri, page: initialPage, point: resumePoint })
+            : ""}
           command={reader.command}
           onPdfEvent={({ nativeEvent }) => {
             if (nativeEvent.type === "selectionAction")

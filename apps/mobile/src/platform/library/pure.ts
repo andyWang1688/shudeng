@@ -5,6 +5,7 @@ import type {
   SaveReaderAnnotationInput,
   StoredPdfPageRects,
   StoredPdfRect,
+  StoredProgressLocator,
   StoredReaderLocator,
 } from './types';
 
@@ -116,6 +117,22 @@ export function parseStoredLocatorJson(raw: string | null): StoredReaderLocator 
   if (!raw) return null;
   try {
     return storedLocatorFromUnknown(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/** Resume geometry belongs to reading progress. Annotation and citation decoding stays page/rect based. */
+export function parseStoredProgressLocatorJson(raw: string | null): StoredProgressLocator | null {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    const locator = storedLocatorFromUnknown(value);
+    if (locator?.type !== 'pdf' || !isRecord(value) || !isRecord(value.resumePoint)) return locator;
+    const { x, y } = value.resumePoint;
+    return typeof x === 'number' && x >= 0 && x <= 1 && typeof y === 'number' && y >= 0 && y <= 1
+      ? { ...locator, resumePoint: { x, y } }
+      : locator;
   } catch {
     return null;
   }
