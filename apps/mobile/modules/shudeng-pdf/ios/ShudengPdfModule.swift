@@ -552,6 +552,9 @@ private final class TracedPdfView: ImmersivePdfView {
   private var sequence = 0
   private let documentLock = NSLock()
   private var tracedDocument: (identity: ObjectIdentifier, generation: Int)?
+  private var layout = 0
+  private var viewportKey: PdfTraceViewportKey?
+  private var viewportTrace: PdfViewportTrace?
 
   func scope(_ generation: Int) -> String { "\(viewID)/\(generation)" }
 
@@ -563,6 +566,41 @@ private final class TracedPdfView: ImmersivePdfView {
   func track(_ document: PDFDocument?, generation: Int) {
     documentLock.lock()
     tracedDocument = document.map { (ObjectIdentifier($0), generation) }
+    layout += 1
+    viewportKey = nil
+    documentLock.unlock()
+  }
+
+  func invalidateTraceLayout() {
+    documentLock.lock()
+    layout += 1
+    viewportKey = nil
+    documentLock.unlock()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    viewportTrace?.stop()
+    viewportTrace = nil
+    invalidateTraceLayout()
+    guard window != nil else { return }
+    viewportTrace = PdfViewportTrace(view: self, scope: { [weak self] document in
+      self?.traceViewportScope(document)
+    }, publish: { [weak self] key in
+      self?.publishTraceViewport(key)
+    })
+  }
+
+  private func traceViewportScope(_ document: PDFDocument) -> (id: String, layout: Int)? {
+    documentLock.lock()
+    defer { documentLock.unlock() }
+    guard let tracedDocument, tracedDocument.identity == ObjectIdentifier(document) else { return nil }
+    return (scope(tracedDocument.generation), layout)
+  }
+
+  private func publishTraceViewport(_ key: PdfTraceViewportKey) {
+    documentLock.lock()
+    if key.layout == layout { viewportKey = key }
     documentLock.unlock()
   }
 
@@ -575,16 +613,19 @@ private final class TracedPdfView: ImmersivePdfView {
     let document = page.document.map { ObjectIdentifier($0) }
     documentLock.lock()
     let generation = tracedDocument.flatMap { $0.identity == document ? $0.generation : nil }
+    let key = generation == nil ? nil : viewportKey
+    let layoutAtEntry = layout
     documentLock.unlock()
     let identity = generation.map(scope) ?? "\(viewID)/unknown"
     let pageNumber = page.pageRef?.pageNumber ?? 0
     let thread = Thread.isMainThread ? "main" : "background"
     let clip = context.boundingBoxOfClipPath
-    let bounds = clip.isNull || clip.isInfinite ? "unknown" : "\(clip.minX),\(clip.minY),\(clip.width),\(clip.height)"
     let transform = context.userSpaceToDeviceSpaceTransform
-    trace.draw("drawBegin scope=\(identity) callback=\(callback) pageRef=\(pageNumber) thread=\(thread) userSpaceClip=\(bounds)")
+    let begin = PdfScrollTrace.now
+    trace.draw("drawBegin scope=\(identity) layout=\(layoutAtEntry) sample=\(key?.number ?? 0) sampleMs=\(key?.sampledAt ?? 0) box=\(key.map { Int($0.displayBox.rawValue) } ?? -1) callback=\(callback) pageRef=\(pageNumber) thread=\(thread) userSpaceClip=\(traceRect(clip)) userToDevice=\(traceTransform(transform)) beginMs=\(begin)")
     super.draw(page, to: context)
-    trace.draw("drawEnd scope=\(identity) callback=\(callback) thread=\(thread) userToDevice=\(transform.a),\(transform.b),\(transform.c),\(transform.d),\(transform.tx),\(transform.ty)")
+    let returned = PdfScrollTrace.now
+    trace.draw("drawEnd scope=\(identity) layout=\(layoutAtEntry) callback=\(callback) thread=\(thread) userToDevice=\(traceTransform(transform)) returnedMs=\(returned)")
   }
 }
 #endif
@@ -727,6 +768,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
 
   public override func layoutSubviews() {
     super.layoutSubviews()
+#if targetEnvironment(simulator)
+    if let traceView, pdfView.frame != bounds { traceView.invalidateTraceLayout() }
+#endif
     pdfView.frame = bounds
     disableInsets(pdfView)
     if let selectionMenu, let selection = pdfView.currentSelection { placeSelectionMenu(selectionMenu, for: selection) }
@@ -927,6 +971,9 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   private func applyMode() {
+#if targetEnvironment(simulator)
+    traceView?.invalidateTraceLayout()
+#endif
     let scroll = mode == "scrolled" || (mode == "auto" && (pdfView.document?.pageCount ?? 0) < 200)
     if scroll {
       pdfView.usePageViewController(false, withViewOptions: nil)

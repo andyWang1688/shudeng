@@ -16,14 +16,16 @@ final class PdfScrollTrace {
   private var rows: [String] = []
   private var timelineCount = 0
   private var drawCount = 0
+  private var viewportCount = 0
   private var droppedTimeline = 0
   private var droppedDraw = 0
+  private var droppedViewport = 0
   private var reportedExpiry = false
 
   private init() {
     let queue = DispatchQueue(label: "dev.shudeng.pdf.scroll-trace", qos: .utility)
     timer = DispatchSource.makeTimerSource(queue: queue)
-    rows.append("t=\(started) traceStart timelineLimit=2048 drawLimit=768 timeoutMs=120000")
+    rows.append("t=\(started) traceStart pid=\(ProcessInfo.processInfo.processIdentifier) timelineLimit=2048 drawLimit=768 viewportLimit=750 timeoutMs=120000")
     timer.schedule(deadline: .now() + 0.5, repeating: .milliseconds(500))
     timer.setEventHandler { [weak self] in self?.flush() }
     timer.resume()
@@ -58,6 +60,18 @@ final class PdfScrollTrace {
     lock.unlock()
   }
 
+  // Append the snapshot and all of its page rows together. Publish its ID to draw
+  // callbacks only if the recording budget accepted the full snapshot.
+  func viewport(at time: Double, fields: [String]) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard isActive(at: time) else { return false }
+    guard viewportCount < 750 else { droppedViewport += 1; return false }
+    viewportCount += 1
+    rows.append(contentsOf: fields.map { "t=\(time) \($0)" })
+    return true
+  }
+
   // Called under lock. After expiry, the remainder of the process is outside the sample.
   private func isActive(at time: Double) -> Bool {
     guard time - started > 120_000 else { return true }
@@ -73,13 +87,15 @@ final class PdfScrollTrace {
     let batch = rows
     let timeline = droppedTimeline
     let drawing = droppedDraw
+    let viewport = droppedViewport
     rows.removeAll(keepingCapacity: true)
     droppedTimeline = 0
     droppedDraw = 0
+    droppedViewport = 0
     lock.unlock()
     for row in batch { logger.notice("\(row, privacy: .public)") }
-    if timeline > 0 || drawing > 0 {
-      logger.notice("traceDropped t=\(Self.now, privacy: .public) timeline=\(timeline, privacy: .public) drawCallbacks=\(drawing, privacy: .public)")
+    if timeline > 0 || drawing > 0 || viewport > 0 {
+      logger.notice("traceDropped t=\(Self.now, privacy: .public) timeline=\(timeline, privacy: .public) drawCallbacks=\(drawing, privacy: .public) viewportSamples=\(viewport, privacy: .public)")
     }
   }
 }
