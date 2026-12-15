@@ -36,7 +36,7 @@ import {
   type PdfOutlineItem,
   type PdfSearchHit,
 } from "../../platform/pdfNative";
-import type { PdfViewEvent } from "./NativePdfSurface";
+import type { NativePdfSurfaceProps, PdfViewEvent } from "./NativePdfSurface";
 import type {
   HighlightColor,
   PdfContentsTab,
@@ -73,6 +73,7 @@ type PdfSearchResults = {
   readonly hits: readonly PdfSearchHit[];
 };
 const NO_SEARCH_HITS: readonly PdfSearchHit[] = [];
+const defaultPdfFlow = (pageCount: number) => pageCount >= 200 ? "paginated" : "scrolled";
 type PaletteTarget = PdfSelection & {
   readonly annotation: ShelfAnnotation | null;
 };
@@ -88,6 +89,7 @@ export type PdfReaderOptions = {
   readonly fileUri: string;
   readonly initialPage?: number;
   readonly initialLocator?: Extract<StoredReaderLocator, { type: "pdf" }>;
+  readonly explicitLocation?: boolean;
   readonly resumePoint?: PdfResumePoint;
   readonly initialReferenceQuote?: string;
   readonly initialAnnotations?: readonly ShelfAnnotation[];
@@ -105,12 +107,15 @@ export function usePdfReader(options: PdfReaderOptions) {
     fileUri,
     initialPage,
     initialLocator,
+    explicitLocation,
     resumePoint,
     initialReferenceQuote,
     onAnnotationsChanged,
     onPageChanged,
     onLoadComplete,
   } = options;
+  const entryPage = explicitLocation && !resumePoint && !initialReferenceQuote &&
+    !initialLocator?.rects?.length ? initialLocator?.page : undefined;
   const { resolvedMode } = useAppearance();
   const [annotations, setAnnotations] = useState<readonly ShelfAnnotation[]>(
     options.initialAnnotations ?? [],
@@ -128,11 +133,16 @@ export function usePdfReader(options: PdfReaderOptions) {
     null,
   );
   const [preferencesReadFailed, setPreferencesReadFailed] = useState(false);
+  const mode: NativePdfSurfaceProps["mode"] = preferences
+    ? (preferences.flow === "scrolled" ? "scrolled" : "paginated")
+    : (preferencesReadFailed && entryPage !== undefined ? defaultPdfFlow(total) : "auto");
   const [loading, setLoading] = useState(true);
   const [openError, setOpenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [command, setCommand] = useState("");
+  const [command, setCommand] = useState(() => entryPage === undefined ? "" :
+    JSON.stringify({ type: "goTo", page: entryPage, confirmViewport: true, sequence: 0 }));
+  const previousEntryPage = useRef(entryPage);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [selection, setSelection] = useState<PdfSelection | null>(null);
   const [paletteTarget, setPaletteTarget] = useState<PaletteTarget | null>(
@@ -310,6 +320,7 @@ export function usePdfReader(options: PdfReaderOptions) {
       readonly operationId?: string;
       readonly citation?: boolean;
       readonly quote?: string;
+      readonly confirmViewport?: boolean;
     }) => {
       setCommand(
         JSON.stringify({ ...payload, sequence: ++commandSequence.current }),
@@ -323,6 +334,13 @@ export function usePdfReader(options: PdfReaderOptions) {
   }, [sendCommand]);
 
   const openAtInitialLocation = useCallback(() => {
+    const previous = previousEntryPage.current;
+    previousEntryPage.current = entryPage;
+    if (entryPage !== undefined) {
+      if (entryPage !== previous)
+        sendCommand({ type: "goTo", page: entryPage, confirmViewport: true });
+      return;
+    }
     if (resumePoint) return;
     if (initialLocator)
       sendCommand({
@@ -332,7 +350,7 @@ export function usePdfReader(options: PdfReaderOptions) {
         ...(initialReferenceQuote ? { citation: true, quote: initialReferenceQuote } : {}),
       });
     else if (initialPage) sendCommand({ type: "goTo", page: initialPage });
-  }, [initialLocator, initialPage, initialReferenceQuote, resumePoint, sendCommand]);
+  }, [entryPage, initialLocator, initialPage, initialReferenceQuote, resumePoint, sendCommand]);
   useEffect(openAtInitialLocation, [openAtInitialLocation]);
 
   useEffect(() => {
@@ -429,7 +447,7 @@ export function usePdfReader(options: PdfReaderOptions) {
             void loadReaderPreferences(bookId, {
               format: "pdf",
               theme: resolvedMode,
-              flow: event.pageCount >= 200 ? "paginated" : "scrolled",
+              flow: defaultPdfFlow(event.pageCount),
             })
               .then(setPreferences)
               .catch((cause: unknown) => {
@@ -440,7 +458,7 @@ export function usePdfReader(options: PdfReaderOptions) {
               });
             // Native detach/attach reopens at its last requested page. Do not replay the
             // original entry locator when returning from a question or another screen.
-            if (initialLocator) openAtInitialLocation();
+            if (initialLocator && entryPage === undefined) openAtInitialLocation();
           }
           break;
         case "page":
@@ -508,6 +526,9 @@ export function usePdfReader(options: PdfReaderOptions) {
             });
           navigationRequests.current.clear();
           break;
+        case "locationError":
+          setError(event.message);
+          break;
         case "annotation": {
           const annotation = annotations.find((item) => item.id === event.id);
           if (!annotation || annotation.locator?.type !== "pdf") break;
@@ -529,6 +550,7 @@ export function usePdfReader(options: PdfReaderOptions) {
       annotations,
       bookId,
       clearSelection,
+      entryPage,
       fileUri,
       initialLocator,
       onLoadComplete,
@@ -945,6 +967,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     outline,
     preferences,
     preferencesReadFailed,
+    mode,
     loading,
     openError,
     error,
@@ -990,6 +1013,12 @@ export function usePdfReader(options: PdfReaderOptions) {
     questions,
     flushProgress,
     retryOpen: () => {
+      if (entryPage !== undefined && total > 0) {
+        setCommand((current) => {
+          const sent = current ? JSON.parse(current) : null;
+          return sent?.confirmViewport ? "" : current;
+        });
+      }
       setOpenError(null);
       setLoading(true);
       setRetry((value) => value + 1);

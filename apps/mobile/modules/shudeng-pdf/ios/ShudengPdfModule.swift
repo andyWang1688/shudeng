@@ -506,6 +506,8 @@ private struct PdfCommand: Decodable {
   let operationId: String?
   let citation: Bool?
   let quote: String?
+  let sequence: Int?
+  let confirmViewport: Bool?
 }
 
 private struct PdfResume: Decodable {
@@ -630,6 +632,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   private var installing = false
   private var opening = false
   private var pendingNavigation: PdfCommand?
+  private var confirmsEntryPage: Bool { pendingNavigation?.confirmViewport == true }
   private var navigationCommitScheduled = false
   private var applyingNavigation = false
   private var acceptsResume = true
@@ -676,9 +679,10 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     super.layoutSubviews()
     pdfView.frame = bounds
     disableInsets(pdfView)
-    if resume != nil { pdfView.layoutIfNeeded() }
+    if resume != nil || confirmsEntryPage { pdfView.layoutIfNeeded() }
     observeProgressScroll()
     restoreProgress()
+    confirmEntryPage()
     if let selectionMenu, let selection = pdfView.currentSelection { placeSelectionMenu(selectionMenu, for: selection) }
     scheduleNavigationReceipt()
   }
@@ -698,14 +702,18 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
       opening = false
       pdfView.document = nil
       rendered.removeAll()
-    } else if !uri.isEmpty, pdfView.document == nil {
-      open(uri)
+    } else {
+      if !uri.isEmpty, pdfView.document == nil { open(uri) }
+      if confirmsEntryPage { setNeedsLayout() }
     }
   }
 
   func open(_ uri: String) {
     guard uri != self.uri || (pdfView.document == nil && !opening) else { return }
-    if !self.uri.isEmpty && self.uri != uri { cancelResume() }
+    if !self.uri.isEmpty && self.uri != uri {
+      cancelResume()
+      if confirmsEntryPage { failPendingNavigation("文档已更换") }
+    }
     stopObservingProgress()
     openCancellation?.cancel()
     let operation = PdfViewerOpenCancellation()
@@ -731,6 +739,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
           guard let self, self.generation == token, self.openCancellation === operation, !operation.isCancelled else { return }
           self.opening = false
           guard self.requestedPage > 0, self.requestedPage <= document.pageCount else {
+            if self.confirmsEntryPage { self.failPendingNavigation("此位置不在当前 PDF 中") }
             self.onPdfEvent(["type": "error", "message": "此位置不在当前 PDF 中"])
             return
           }
@@ -751,6 +760,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
         DispatchQueue.main.async { [weak self] in
           guard let self, self.generation == token, self.openCancellation === operation, !operation.isCancelled else { return }
           self.opening = false
+          if self.confirmsEntryPage { self.failPendingNavigation(error.localizedDescription) }
           self.onPdfEvent(["type": "error", "message": error.localizedDescription])
         }
       }
@@ -759,7 +769,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
 
   func setPage(_ page: Int) {
     requestedPage = page
-    guard let document = pdfView.document else { return }
+    guard !confirmsEntryPage, let document = pdfView.document else { return }
     guard page > 0, page <= document.pageCount, let target = document.page(at: page - 1) else {
       onPdfEvent(["type": "error", "message": "此位置不在当前 PDF 中"])
       return
@@ -815,8 +825,15 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     cancelResume()
     installing = true
     if pdfView.currentPage !== page { pdfView.go(to: page) }
+    centerPagePoint(resume.point, on: page, in: scroll)
+    installing = false
+    pageChanged()
+    scheduleProgress()
+  }
+
+  private func centerPagePoint(_ location: PdfResume.Point, on page: PDFPage, in scroll: UIScrollView) {
     let box = page.bounds(for: pdfView.displayBox)
-    let point = CGPoint(x: box.minX + box.width * resume.point.x, y: box.minY + box.height * resume.point.y)
+    let point = CGPoint(x: box.minX + box.width * location.x, y: box.minY + box.height * location.y)
     let viewportCenter = CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
     let target = scroll.convert(pdfView.convert(point, from: page), from: pdfView)
     let center = scroll.convert(viewportCenter, from: pdfView)
@@ -824,9 +841,6 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
     let y = min(maxY, max(minY, scroll.contentOffset.y + target.y - center.y))
     scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
-    installing = false
-    pageChanged()
-    scheduleProgress()
   }
 
   private func stopObservingProgress() {
@@ -856,14 +870,14 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
 
   @objc private func scheduleProgress() {
     progressWork?.cancel()
-    guard resume == nil, !installing, !applyingNavigation, progressScrollView != nil else { return }
+    guard resume == nil, !installing, !applyingNavigation, !confirmsEntryPage, progressScrollView != nil else { return }
     let work = DispatchWorkItem { [weak self] in self?.saveProgress() }
     progressWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
   }
 
   @objc private func saveProgress() {
-    guard resume == nil, !opening, !installing, !applyingNavigation, window != nil,
+    guard resume == nil, !opening, !installing, !applyingNavigation, !confirmsEntryPage, window != nil,
           let scroll = progressScrollView, let document = pdfView.document else { return }
     if scroll.isDragging || scroll.isDecelerating || scroll.isZooming { scheduleProgress(); return }
     let center = CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
@@ -952,6 +966,10 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     case "goTo":
       cancelResume()
       failPendingNavigation("定位操作已被替换")
+      if command.confirmViewport == true && (command.page == nil || command.sequence == nil) {
+        onPdfEvent(["type": "locationError", "message": "此位置不在当前 PDF 中"])
+        return
+      }
       pendingNavigation = command
       applyPendingNavigation()
     default: break
@@ -968,10 +986,17 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
 
   private func applyPendingNavigation() {
     guard let command = pendingNavigation, let number = command.page else { return }
-    requestedPage = number
+    if !confirmsEntryPage { requestedPage = number }
     guard let document = pdfView.document else { return }
     guard number > 0, number <= document.pageCount, let target = document.page(at: number - 1) else {
+      if confirmsEntryPage { onPdfEvent(["type": "locationError", "message": "此位置不在当前 PDF 中"]) }
       failPendingNavigation("此位置不在当前 PDF 中")
+      return
+    }
+    if confirmsEntryPage {
+      clearSelection()
+      pdfView.highlightedSelections = nil
+      setNeedsLayout()
       return
     }
     applyingNavigation = true
@@ -995,6 +1020,54 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
     if command.operationId == nil { pendingNavigation = nil }
     else { scheduleNavigationReceipt() }
     scheduleProgress()
+  }
+
+  private func entryPageIsVisible(_ target: PDFPage) -> Bool {
+    let center = CGPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
+    return pdfView.currentPage === target && pdfView.page(for: center, nearest: true) === target &&
+      pdfView.visiblePages.contains(where: { $0 === target }) &&
+      pdfView.convert(target.bounds(for: pdfView.displayBox), from: target).intersects(pdfView.bounds)
+  }
+
+  /// An entry page may match currentPage before PDFKit places it in the viewport.
+  /// Check after attached layout in the resolved mode, with one correction at most.
+  private func confirmEntryPage(afterCorrection: Bool = false) {
+    guard confirmsEntryPage, !navigationCommitScheduled, !installing, !opening,
+          window != nil, mode != "auto", !pdfView.bounds.isEmpty,
+          let command = pendingNavigation, let sequence = command.sequence,
+          let number = command.page, let document = pdfView.document,
+          number > 0, number <= document.pageCount, let target = document.page(at: number - 1) else { return }
+    navigationCommitScheduled = true
+    let token = generation
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak self] in
+      guard let self, self.generation == token, self.window != nil, self.confirmsEntryPage,
+            self.pendingNavigation?.sequence == sequence else { return }
+      self.navigationCommitScheduled = false
+      let visible = self.entryPageIsVisible(target)
+      if !visible && !afterCorrection {
+        self.confirmEntryPage(afterCorrection: true)
+        return
+      }
+      self.pendingNavigation = nil
+      if visible {
+        self.pageChanged()
+        self.scheduleProgress()
+      } else {
+        self.onPdfEvent(["type": "locationError", "message": "未能打开指定的 PDF 页面"])
+      }
+    }
+    if afterCorrection {
+      // A rectangle destination also moves the viewport when PDFKit already reports this page.
+      pdfView.go(to: target.bounds(for: pdfView.displayBox), on: target)
+      pdfView.layoutIfNeeded()
+      observeProgressScroll()
+      if !entryPageIsVisible(target), let scroll = progressScrollView, scroll.contentSize.height > 0 {
+        centerPagePoint(PdfResume.Point(x: 0.5, y: 0.5), on: target, in: scroll)
+      }
+    }
+    pdfView.setNeedsDisplay()
+    CATransaction.commit()
   }
 
   /// Confirm the requested page/rectangle in the visible PDFKit viewport after its layer commit.
@@ -1028,7 +1101,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   @objc private func pageChanged() {
-    guard !installing, resume == nil else { return }
+    guard !installing, resume == nil, !confirmsEntryPage else { return }
     guard let document = pdfView.document, let page = pdfView.currentPage else { return }
     let index = document.index(for: page)
     guard index != NSNotFound else { return }
@@ -1174,6 +1247,7 @@ public final class ShudengPdfView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if confirmsEntryPage { failPendingNavigation("用户已接管定位") }
     let wasWaitingForResume = resume != nil
     cancelResume()
     if wasWaitingForResume {

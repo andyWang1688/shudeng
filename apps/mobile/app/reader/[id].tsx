@@ -207,6 +207,7 @@ export default function ReaderRoute() {
           ? progress.locator
           : undefined;
     const saved = progress?.locator;
+    const explicitLocation = !referenceMode && jump?.type === "pdf" && !jump.rects?.length;
     const resumePoint = !jump && !referenceMode && saved?.type === "pdf" && "resumePoint" in saved
       ? saved.resumePoint
       : undefined;
@@ -217,13 +218,13 @@ export default function ReaderRoute() {
         title={book.title}
         fileUri={fileUri}
         referenceMode={referenceMode}
+        explicitLocation={explicitLocation}
         {...(referenceMode && referenceQuote ? { initialReferenceQuote: referenceQuote } : {})}
         initialAnnotations={annotations}
         {...(resumePoint ? { resumePoint } : {})}
         onAnnotationsChanged={acceptAnnotations}
-        {...(locator
-          ? { initialPage: locator.page, initialLocator: locator }
-          : {})}
+        {...(locator ? { initialLocator: locator } : {})}
+        {...(locator && !explicitLocation ? { initialPage: locator.page } : {})}
         onBack={() => router.back()}
       />
     );

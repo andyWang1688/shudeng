@@ -12,7 +12,7 @@ export type PdfViewEvent =
   | { readonly type: 'annotation'; readonly id: string }
   | { readonly type: 'navigation'; readonly operationId: string; readonly status: 'arrived' | 'failed'; readonly message?: string }
   | { readonly type: 'selectionCleared' | 'tap' }
-  | { readonly type: 'error'; readonly message: string };
+  | { readonly type: 'error' | 'locationError'; readonly message: string };
 
 export type NativePdfSurfaceProps = ViewProps & {
   readonly uri: string;

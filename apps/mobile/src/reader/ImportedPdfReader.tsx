@@ -132,13 +132,7 @@ function PdfReadingView({
           style={styles.pdf}
           uri={fileUri}
           page={reader.page}
-          mode={
-            reader.preferences?.flow === "scrolled"
-              ? "scrolled"
-              : reader.preferences
-                ? "paginated"
-                : "auto"
-          }
+          mode={reader.mode}
           dark={resolvedMode === "dark"}
           annotations={annotationJson}
           resume={resumePoint && initialPage && !reader.retry && !reader.preferencesReadFailed

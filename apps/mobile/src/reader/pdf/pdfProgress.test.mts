@@ -15,7 +15,12 @@ const code = ts.transpileModule(
     },
   },
 ).outputText;
-async function mount(initialPage?: number, ports: Record<string, any> = {}, searchPdf?: (fileUri: string, query: string) => Promise<unknown>) {
+async function mount(
+  initialPage?: number,
+  ports: Record<string, any> = {},
+  searchPdf?: (fileUri: string, query: string) => Promise<unknown>,
+  initialOptions: Record<string, unknown> = {},
+) {
   const {
     installDOM,
   } = require("../../platform/library/__tests__/annotation-react-dom-host.cjs");
@@ -30,6 +35,7 @@ async function mount(initialPage?: number, ports: Record<string, any> = {}, sear
     fileUri: "file:///owned.pdf",
     initialPage,
     onAnnotationsChanged: (rows: any[]) => published.push(rows),
+    ...initialOptions,
   };
   let referencePort: any;
   const mocks: Record<string, any> = {
@@ -89,8 +95,10 @@ async function mount(initialPage?: number, ports: Record<string, any> = {}, sear
     clearTimeout,
   });
   let state: any;
+  let firstCommand: string | undefined;
   function Host() {
     state = module.exports.usePdfReader(options);
+    firstCommand ??= state.command;
     return null;
   }
   const container = document.createElement("div");
@@ -105,6 +113,7 @@ async function mount(initialPage?: number, ports: Record<string, any> = {}, sear
     act,
     writes,
     published,
+    firstCommand,
     navigate: (command: any) => referencePort.navigate(command),
     get state() {
       return state;
@@ -124,6 +133,40 @@ const pageEvent = (page: number) => ({
   page,
   pageCount: 50,
   pageHasText: true,
+});
+
+test("an explicit PDF entry survives ready without replacing a newer navigation", async () => {
+  const fixture = await mount(undefined, {}, undefined, {
+    initialLocator: { type: "pdf", page: 70 }, explicitLocation: true,
+  });
+  try {
+    const entry = fixture.state.command;
+    assert.equal(entry, fixture.firstCommand, "the native surface receives the request on mount");
+    assert.equal(JSON.parse(entry).page, 70);
+    assert.equal(JSON.parse(entry).confirmViewport, true);
+    assert.equal(fixture.state.mode, "auto");
+    assert.equal(fixture.writes.length, 0);
+    await fixture.update({ initialLocator: { type: "pdf", page: 71 } });
+    const newerEntry = fixture.state.command;
+    assert.equal(JSON.parse(newerEntry).page, 71);
+    assert.ok(JSON.parse(newerEntry).sequence > JSON.parse(entry).sequence);
+    await fixture.act(() => fixture.state.onEvent({ type: "ready", pageCount: 514, outline: [] }));
+    assert.equal(fixture.state.command, newerEntry);
+    assert.equal(fixture.state.mode, "scrolled");
+    await fixture.act(() => fixture.state.jumpTo({ type: "pdf", page: 1 }));
+    const cover = fixture.state.command;
+    assert.equal(JSON.parse(cover).page, 1);
+    assert.equal(JSON.parse(cover).confirmViewport, undefined);
+    await fixture.act(() => fixture.state.onEvent({ type: "ready", pageCount: 514, outline: [] }));
+    assert.equal(fixture.state.command, cover);
+    await fixture.act(() => fixture.state.onEvent(pageEvent(1)));
+    assert.equal(fixture.writes.at(-1).locator.page, 1);
+    await fixture.act(() => fixture.state.onEvent({
+      type: "progress", uri: "file:///owned.pdf", page: 3, pageCount: 514,
+      resumePoint: { x: .5, y: .4 },
+    }));
+    assert.equal(fixture.writes.at(-1).locator.page, 3);
+  } finally { await fixture.unmount(); }
 });
 
 test("a settled point is saved on the same page without a page-only write replacing it", async () => {
