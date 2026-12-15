@@ -244,6 +244,8 @@ export default function ReaderRoute() {
         {...(referenceMode && referenceQuote ? { initialReferenceQuote: referenceQuote } : {})}
         initialAnnotations={annotations}
         {...(navigationTrace ? { navigationTrace } : {})}
+        {...(navigationTrace && jump?.type === "pdf" && !referenceMode
+          ? { traceExplicitEntry: true } : {})}
         {...(resumePoint ? { resumePoint } : {})}
         onAnnotationsChanged={acceptAnnotations}
         {...(locator

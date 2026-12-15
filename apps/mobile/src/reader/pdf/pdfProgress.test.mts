@@ -157,6 +157,34 @@ test("cold resume leaves positioning to the native view and does not replace sub
   } finally { await fixture.unmount(); }
 });
 
+test("the layout trial labels the original entry and first ready resend without adding commands", async () => {
+  const fixture = await mount(70);
+  try {
+    await fixture.update({initialLocator: {type: "pdf", page: 70}});
+    assert.equal(JSON.parse(fixture.state.command).traceEntryPhase, undefined);
+    const entryEvents: unknown[][] = [];
+    await fixture.update({
+      traceExplicitEntry: true,
+      navigationTrace: { record: (...fields: unknown[]) => entryEvents.push(fields) },
+    });
+    const initial = JSON.parse(fixture.state.command);
+    assert.deepEqual([initial.type, initial.page, initial.traceEntryPhase], ["goTo", 70, 1]);
+    const ready = { type: "ready", pageCount: 514, outline: [] };
+    await fixture.act(() => fixture.state.onEvent(ready));
+    const resend = JSON.parse(fixture.state.command);
+    assert.deepEqual([resend.type, resend.page, resend.sequence, resend.traceEntryPhase], ["goTo", 70, initial.sequence + 1, 2]);
+    await fixture.act(() => fixture.state.onEvent(ready));
+    assert.deepEqual(JSON.parse(fixture.state.command), resend);
+    await fixture.act(() => fixture.state.jumpTo({type: "pdf", page: 1}));
+    const cover = JSON.parse(fixture.state.command);
+    assert.equal(cover.page, 1);
+    assert.equal(cover.traceEntryPhase, undefined);
+    assert.deepEqual(entryEvents.filter(([name]) => name === "js-entry"), [
+      ["js-entry", initial.sequence, 70, 1], ["js-entry", resend.sequence, 70, 2],
+    ]);
+  } finally { await fixture.unmount(); }
+});
+
 test("PDF search returns to the same cached results and drops their position when the file changes", async () => {
   const hit = { page: 18, text: "索尼", rects: [{ x: 0.2, y: 0.3, width: 0.1, height: 0.1 }] };
   let searches = 0;

@@ -97,6 +97,7 @@ export type PdfReaderOptions = {
   readonly resumePoint?: PdfResumePoint;
   readonly initialReferenceQuote?: string;
   readonly navigationTrace?: PdfNavigationTrace;
+  readonly traceExplicitEntry?: boolean;
   readonly initialAnnotations?: readonly ShelfAnnotation[];
   readonly onAnnotationsChanged?: (
     annotations: readonly ShelfAnnotation[],
@@ -115,6 +116,7 @@ export function usePdfReader(options: PdfReaderOptions) {
     resumePoint,
     initialReferenceQuote,
     navigationTrace,
+    traceExplicitEntry,
     onAnnotationsChanged,
     onPageChanged,
     onLoadComplete,
@@ -325,12 +327,16 @@ export function usePdfReader(options: PdfReaderOptions) {
       readonly operationId?: string;
       readonly citation?: boolean;
       readonly quote?: string;
+      readonly traceEntryPhase?: 1 | 2;
     }) => {
       setCommand(
         JSON.stringify({ ...payload, sequence: ++commandSequence.current }),
       );
       if (payload.type === "goTo") {
         navigationTrace?.record("js-goto", commandSequence.current, payload.page ?? 0);
+        if (payload.traceEntryPhase) {
+          navigationTrace?.record("js-entry", commandSequence.current, payload.page ?? 0, payload.traceEntryPhase);
+        }
       }
     },
     [navigationTrace],
@@ -340,18 +346,19 @@ export function usePdfReader(options: PdfReaderOptions) {
     sendCommand({ type: "clearSelection" });
   }, [sendCommand]);
 
-  const openAtInitialLocation = useCallback(() => {
+  const openAtInitialLocation = useCallback((entryPhase: 1 | 2) => {
     if (resumePoint) return;
     if (initialLocator)
       sendCommand({
         type: "goTo",
         page: initialLocator.page,
+        ...(traceExplicitEntry ? { traceEntryPhase: entryPhase } : {}),
         ...(initialLocator.rects ? { rects: initialLocator.rects } : {}),
         ...(initialReferenceQuote ? { citation: true, quote: initialReferenceQuote } : {}),
       });
     else if (initialPage) sendCommand({ type: "goTo", page: initialPage });
-  }, [initialLocator, initialPage, initialReferenceQuote, resumePoint, sendCommand]);
-  useEffect(openAtInitialLocation, [openAtInitialLocation]);
+  }, [initialLocator, initialPage, initialReferenceQuote, resumePoint, sendCommand, traceExplicitEntry]);
+  useEffect(() => openAtInitialLocation(1), [openAtInitialLocation]);
 
   useEffect(() => {
     let active = true;
@@ -464,7 +471,7 @@ export function usePdfReader(options: PdfReaderOptions) {
               });
             // Native detach/attach reopens at its last requested page. Do not replay the
             // original entry locator when returning from a question or another screen.
-            if (initialLocator) openAtInitialLocation();
+            if (initialLocator) openAtInitialLocation(2);
           }
           break;
         case "page":
