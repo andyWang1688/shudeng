@@ -41,11 +41,11 @@ enum PdfNavigationTrace {
     events += 1
     let stamp = mach_continuous_time()
     if events > limit {
-      logger.notice("PDFNAV n=(events) t=(stamp) limit")
+      logger.notice("PDFNAV n=\(events) t=\(stamp) limit")
       return nil
     }
     let numbers = fields.map(String.init).joined(separator: ",")
-    logger.notice("PDFNAV n=(events) t=(stamp) (name, privacy: .public) [(numbers, privacy: .public)]")
+    logger.notice("PDFNAV n=\(events) t=\(stamp) name=\(name, privacy: .public) fields=[\(numbers, privacy: .public)]")
     return events
   }
   #else
